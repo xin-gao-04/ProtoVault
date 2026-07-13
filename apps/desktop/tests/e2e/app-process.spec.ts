@@ -120,3 +120,60 @@ test("app process persists and restores the last workspace across restarts", asy
     await rm(appDataRoot, { recursive: true, force: true });
   }
 });
+
+test("workspace settings add, persist, validate, and remove an additional include path", async () => {
+  const workspace = await createProcessWorkspace("protovault-e2e-include-settings-workspace-");
+  const dependencyRoot = await mkdtemp(resolve(tmpdir(), "protovault-e2e-include-settings-dependency-"));
+  const application = await launchDesktop({
+    PROTOVAULT_DISABLE_RESTORE: "1",
+    PROTOVAULT_SAMPLE_WORKSPACE: workspace.root
+  });
+
+  try {
+    await writeFile(resolve(dependencyRoot, "external_types.hpp"), `#pragma once
+namespace external { struct ExternalType { int value; }; }
+`, "utf8");
+    await writeFile(workspace.headerPath, `#pragma once
+#include <external_types.hpp>
+namespace demo::process { struct ProcessPacket { external::ExternalType value; }; }
+`, "utf8");
+
+    const page = await application.firstWindow();
+    await page.waitForLoadState("domcontentloaded");
+    await expect(page.getByRole("heading", { name: "ProtoVault" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "加载示例项目" }).click();
+    await expect(page.getByRole("button", { name: "工作区设置" })).toBeEnabled({ timeout: 20_000 });
+    await page.getByRole("button", { name: "工作区设置" }).click();
+
+    const settings = page.getByRole("dialog", { name: "工作区设置" });
+    const includePathInput = settings.getByRole("textbox", { name: "补充依赖路径" });
+    await includePathInput.fill(resolve(workspace.root, "missing-include"));
+    await settings.getByRole("button", { name: "添加补充依赖路径" }).click();
+    await expect(page.getByText(/补充依赖路径不存在或不是目录/)).toBeVisible();
+    await expect(settings.locator(".include-path-row")).toHaveCount(0);
+
+    await includePathInput.fill(dependencyRoot);
+    await settings.getByRole("button", { name: "添加补充依赖路径" }).click();
+    await expect(settings.locator(".include-path-row code")).toHaveText(dependencyRoot, { timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "demo::process::ProcessPacket", exact: true })).toBeVisible();
+    await expect.poll(async () => {
+      const record = JSON.parse(await readFile(resolve(workspace.root, ".protocol", "workspace.json"), "utf8")) as {
+        settings?: { additionalIncludePaths?: string[] };
+      };
+      return record.settings?.additionalIncludePaths ?? [];
+    }).toEqual([dependencyRoot]);
+
+    await settings.getByRole("button", { name: `移除补充依赖路径 ${dependencyRoot}` }).click();
+    await expect(settings.locator(".include-path-row")).toHaveCount(0, { timeout: 20_000 });
+    await expect.poll(async () => {
+      const record = JSON.parse(await readFile(resolve(workspace.root, ".protocol", "workspace.json"), "utf8")) as {
+        settings?: { additionalIncludePaths?: string[] };
+      };
+      return record.settings?.additionalIncludePaths ?? [];
+    }).toEqual([]);
+  } finally {
+    await application.close();
+    await rm(workspace.root, { recursive: true, force: true });
+    await rm(dependencyRoot, { recursive: true, force: true });
+  }
+});

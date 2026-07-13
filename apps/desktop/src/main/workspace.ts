@@ -278,19 +278,33 @@ function shouldSkipDirectory(name: string): boolean {
 }
 
 function includeRootsForHeaders(root: string, headers: string[], additionalIncludeRoots: string[] = []): string[] {
-  const uniqueRoots = new Set<string>([root]);
-  for (const includeRoot of additionalIncludeRoots) uniqueRoots.add(resolve(includeRoot));
+  const workspaceRoots = new Set<string>([resolve(root)]);
   for (const header of headers) {
     let current = dirname(header);
     while (isInsideWorkspace(current, root)) {
-      uniqueRoots.add(current);
+      workspaceRoots.add(resolve(current));
       if (current === root) break;
       const parent = dirname(current);
       if (parent === current) break;
       current = parent;
     }
   }
-  return [...uniqueRoots].sort((a, b) => a.localeCompare(b));
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const append = (path: string): void => {
+    const normalized = resolve(path);
+    const identity = normalized.toLowerCase();
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    ordered.push(normalized);
+  };
+  append(root);
+  [...workspaceRoots]
+    .filter((path) => resolve(path).toLowerCase() !== resolve(root).toLowerCase())
+    .sort((left, right) => left.localeCompare(right))
+    .forEach(append);
+  additionalIncludeRoots.forEach(append);
+  return ordered;
 }
 
 async function discoverWorkspace(root: string, signal?: AbortSignal): Promise<WorkspaceDiscovery> {
@@ -2017,9 +2031,21 @@ function parseClangDiagnostics(message: string, fallbackFile?: string): Workspac
   return diagnostics;
 }
 
+interface HeaderIncludeDirective {
+  value: string;
+  quoted: boolean;
+}
+
+function parseHeaderIncludeDirectives(content: string): HeaderIncludeDirective[] {
+  return [...content.matchAll(/^\s*#\s*include\s*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)/gm)].map((match) => ({
+    value: match[1] ?? match[2],
+    quoted: Boolean(match[1])
+  }));
+}
+
 async function readFileView(path: string, root: string): Promise<WorkspaceFileView> {
   const content = await fs.readFile(path, "utf8");
-  const includes = [...content.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((match) => match[1]);
+  const includes = parseHeaderIncludeDirectives(content).map((directive) => directive.value);
   return { path, relativePath: relative(root, path).replaceAll("\\", "/"), includes, content, contentHash: contentHash(content) };
 }
 
@@ -2027,27 +2053,26 @@ async function headerDependencyFingerprints(
   root: string,
   files: WorkspaceFileView[],
   clang: string,
-  additionalIncludeRoots: string[]
+  includeRoots: string[]
 ): Promise<Map<string, string>> {
-  const headerByRelativePath = new Map(files.map((file) => [normalizeRelativePath(file.relativePath), file.path]));
   const fileByPath = new Map(files.map((file) => [file.path, file]));
-  const workspacePathIdentities = new Set(files.map((file) => resolve(file.path).toLowerCase()));
-  const dependencies = new Map(files.map((file) => [
-    file.path,
-    file.includes
-      .map((includeValue) => resolveInternalInclude(root, file.path, includeValue, headerByRelativePath))
-      .filter((value): value is string => Boolean(value))
-  ]));
+  const workspacePathByIdentity = new Map(files.map((file) => [resolve(file.path).toLowerCase(), file.path]));
   const externalContentHashes = new Map<string, { path: string; hash: string }>();
+  const externalDependencyLoads = new Map<string, Promise<string[]>>();
 
-  async function resolveExistingInclude(sourcePath: string, includeValue: string): Promise<string | undefined> {
-    const candidates = [resolve(dirname(sourcePath), includeValue), ...additionalIncludeRoots.map((includeRoot) => resolve(includeRoot, includeValue))];
+  async function resolveExistingInclude(sourcePath: string, includeValue: string, quoted: boolean): Promise<string | undefined> {
+    const candidates = [
+      ...(quoted ? [resolve(dirname(sourcePath), includeValue)] : []),
+      ...includeRoots.map((includeRoot) => resolve(includeRoot, includeValue))
+    ];
     const seen = new Set<string>();
     for (const candidate of candidates) {
       const normalized = resolve(candidate);
       const identity = normalized.toLowerCase();
       if (seen.has(identity)) continue;
       seen.add(identity);
+      const workspacePath = workspacePathByIdentity.get(identity);
+      if (workspacePath) return workspacePath;
       try {
         if ((await fs.stat(normalized)).isFile()) return normalized;
       } catch {
@@ -2057,47 +2082,67 @@ async function headerDependencyFingerprints(
     return undefined;
   }
 
-  async function visitExternalHeader(header: string, visited: Set<string>): Promise<void> {
+  function loadExternalDependencies(header: string): Promise<string[]> {
     const normalized = resolve(header);
     const identity = normalized.toLowerCase();
-    if (visited.has(identity) || workspacePathIdentities.has(identity)) return;
-    visited.add(identity);
-    try {
-      const content = await fs.readFile(normalized, "utf8");
-      externalContentHashes.set(identity, { path: normalized, hash: contentHash(content) });
-      const includes = [...content.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((match) => match[1]);
-      for (const includeValue of includes) {
-        const next = await resolveExistingInclude(normalized, includeValue);
-        if (next) await visitExternalHeader(next, visited);
+    const existing = externalDependencyLoads.get(identity);
+    if (existing) return existing;
+    const load = (async () => {
+      try {
+        const content = await fs.readFile(normalized, "utf8");
+        externalContentHashes.set(identity, { path: normalized, hash: contentHash(content) });
+        const dependencies: string[] = [];
+        for (const directive of parseHeaderIncludeDirectives(content)) {
+          const next = await resolveExistingInclude(normalized, directive.value, directive.quoted);
+          if (next) dependencies.push(next);
+        }
+        return dependencies;
+      } catch {
+        // Clang will report the missing or unreadable dependency with a source location.
+        return [];
       }
-    } catch {
-      // Clang will report the missing or unreadable dependency with a source location.
-    }
+    })();
+    externalDependencyLoads.set(identity, load);
+    return load;
   }
 
-  const includeRootsSignature = additionalIncludeRoots
+  const resolvedDependencies = new Map(await Promise.all(files.map(async (file) => {
+    const internal: string[] = [];
+    const external: string[] = [];
+    for (const directive of parseHeaderIncludeDirectives(file.content)) {
+      const dependency = await resolveExistingInclude(file.path, directive.value, directive.quoted);
+      if (!dependency) continue;
+      const workspacePath = workspacePathByIdentity.get(resolve(dependency).toLowerCase());
+      if (workspacePath) internal.push(workspacePath);
+      else external.push(dependency);
+    }
+    return [file.path, { internal, external }] as const;
+  })));
+  const includeRootsSignature = includeRoots
     .map((includeRoot) => resolve(includeRoot).toLowerCase())
-    .sort((left, right) => left.localeCompare(right))
     .join("\n");
   const fingerprints = await Promise.all(files.map(async (file) => {
     const reachable = new Set<string>();
-    const stack = [file.path];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      if (reachable.has(current)) continue;
-      reachable.add(current);
-      for (const dependency of dependencies.get(current) ?? []) stack.push(dependency);
-    }
     const externalReachable = new Set<string>();
-    for (const internalHeader of reachable) {
-      const source = fileByPath.get(internalHeader);
-      if (!source) continue;
-      for (const includeValue of source.includes) {
-        if (resolveInternalInclude(root, source.path, includeValue, headerByRelativePath)) continue;
-        const externalHeader = await resolveExistingInclude(source.path, includeValue);
-        if (externalHeader) await visitExternalHeader(externalHeader, externalReachable);
+
+    async function visitDependency(header: string): Promise<void> {
+      const normalized = resolve(header);
+      const identity = normalized.toLowerCase();
+      const workspacePath = workspacePathByIdentity.get(identity);
+      if (workspacePath) {
+        if (reachable.has(workspacePath)) return;
+        reachable.add(workspacePath);
+        const dependencies = resolvedDependencies.get(workspacePath);
+        for (const dependency of dependencies?.internal ?? []) await visitDependency(dependency);
+        for (const dependency of dependencies?.external ?? []) await visitDependency(dependency);
+        return;
       }
+      if (externalReachable.has(identity)) return;
+      externalReachable.add(identity);
+      for (const dependency of await loadExternalDependencies(normalized)) await visitDependency(dependency);
     }
+
+    await visitDependency(file.path);
     const externalEntries = [...externalReachable]
       .map((identity) => {
         const dependency = externalContentHashes.get(identity);
@@ -2283,7 +2328,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
     try {
       const clang = await findClang();
       const includeRoots = includeRootsForHeaders(root, headers, additionalIncludeRoots.roots);
-      const dependencyFingerprints = await headerDependencyFingerprints(root, files, clang, additionalIncludeRoots.roots);
+      const dependencyFingerprints = await headerDependencyFingerprints(root, files, clang, includeRoots);
       const recoveryHeaders = workspaceTypeDeclarationHeaders(files);
       scanner = `Clang AST · ${workspaceIndex ? "SQLite Index · " : ""}${clang}${additionalIncludeRoots.roots.length > 0 ? ` · 补充依赖 ${additionalIncludeRoots.roots.length}` : ""}`;
       emitProgress(options, { phase: "parse", message: "正在启动 Clang AST 扫描…", current: 0, total: headers.length });
