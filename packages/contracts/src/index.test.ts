@@ -61,6 +61,7 @@ describe("workspace contract", () => {
     const input = {
       name: "fixtures",
       rootPath: "D:/code/ProtoVault/fixtures",
+      additionalIncludePaths: ["D:/code/ProtoVault/shared/include"],
       directories: [{ path: "D:/code/ProtoVault/fixtures/radar-workspace", relativePath: "radar-workspace" }],
       files: [{
         path: "D:/code/ProtoVault/fixtures/radar-workspace/headers/common/geometry.hpp",

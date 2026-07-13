@@ -221,6 +221,7 @@ function App(): React.JSX.Element {
   const [uiNotice, setUiNotice] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [includePathDraft, setIncludePathDraft] = React.useState("");
   const [confirmDialog, setConfirmDialog] = React.useState<ConfirmDialogState | null>(null);
   const [promptDialog, setPromptDialog] = React.useState<PromptDialogState | null>(null);
   const [appThemeId, setAppThemeId] = React.useState<AppThemeId>(() => {
@@ -631,6 +632,45 @@ function App(): React.JSX.Element {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function saveAdditionalIncludePaths(includePaths: string[]): Promise<void> {
+    if (!workspace) return;
+    setLoading(true);
+    setScanProgress({ phase: "discover", message: "正在保存补充依赖路径并重新扫描…", current: 0, total: 1 });
+    try {
+      const result = await window.protoVault.updateWorkspaceIncludePaths({
+        workspaceRoot: workspace.rootPath,
+        includePaths
+      });
+      replaceWorkspaceResult(result);
+      setIncludePathDraft("");
+      setUiNotice(`补充依赖路径已保存，已重新扫描 ${result.files.length} 个 Header`);
+    } catch (error) {
+      setUiNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function addAdditionalIncludePath(): void {
+    if (!workspace) return;
+    const value = includePathDraft.trim();
+    if (!value) {
+      setUiNotice("请输入或选择一个 Header 依赖目录");
+      return;
+    }
+    if (workspace.additionalIncludePaths.some((path) => path.toLowerCase() === value.toLowerCase())) {
+      setUiNotice("该补充依赖路径已经配置");
+      return;
+    }
+    void saveAdditionalIncludePaths([...workspace.additionalIncludePaths, value]);
+  }
+
+  async function chooseAdditionalIncludePath(): Promise<void> {
+    if (!workspace) return;
+    const selectedPath = await window.protoVault.pickIncludePath(workspace.rootPath);
+    if (selectedPath) setIncludePathDraft(selectedPath);
   }
 
   async function discardExternalDraftAndRescan(): Promise<void> {
@@ -2128,22 +2168,64 @@ function App(): React.JSX.Element {
           </div>
           {settingsOpen && <div className="workspace-settings-popover" role="dialog" aria-label="工作区设置">
             <div className="workspace-settings-title">
-              <strong>全局主题</strong>
+              <strong>工作区设置</strong>
               <button aria-label="关闭设置" onClick={() => setSettingsOpen(false)}>×</button>
             </div>
-            <div className="theme-options">
-              {APP_THEMES.map((theme) => <button
-                key={theme.id}
-                className={theme.id === appThemeId ? "active" : ""}
-                onClick={() => {
-                  setAppThemeId(theme.id);
-                  setUiNotice(`已切换主题：${theme.name}`);
-                }}
-              >
-                <span>{theme.name}</span>
-                <small>{theme.description}</small>
-              </button>)}
-            </div>
+            <section className="workspace-settings-section" aria-label="全局主题">
+              <div className="workspace-settings-section-heading">
+                <strong>全局主题</strong>
+              </div>
+              <div className="theme-options">
+                {APP_THEMES.map((theme) => <button
+                  key={theme.id}
+                  className={theme.id === appThemeId ? "active" : ""}
+                  onClick={() => {
+                    setAppThemeId(theme.id);
+                    setUiNotice(`已切换主题：${theme.name}`);
+                  }}
+                >
+                  <span>{theme.name}</span>
+                  <small>{theme.description}</small>
+                </button>)}
+              </div>
+            </section>
+            {workspace && <section className="workspace-settings-section include-path-settings" aria-label="补充依赖路径">
+              <div className="workspace-settings-section-heading">
+                <strong>补充依赖路径</strong>
+                <small>仅用于解析 Header 的 <code>-I</code>；不会导入或编辑这些目录。</small>
+              </div>
+              <div className="include-path-list">
+                {workspace.additionalIncludePaths.length === 0
+                  ? <p className="include-path-empty">未配置。工作区内的 Header 路径会自动识别。</p>
+                  : workspace.additionalIncludePaths.map((path) => <div className="include-path-row" key={path.toLowerCase()}>
+                    <code title={path}>{path}</code>
+                    <button
+                      aria-label={`移除补充依赖路径 ${path}`}
+                      title="移除路径并重新扫描"
+                      disabled={loading}
+                      onClick={() => void saveAdditionalIncludePaths(workspace.additionalIncludePaths.filter((item) => item !== path))}
+                    >×</button>
+                  </div>)}
+              </div>
+              <div className="include-path-input-row">
+                <input
+                  aria-label="补充依赖路径"
+                  value={includePathDraft}
+                  disabled={loading}
+                  placeholder={"例如 ..\\shared\\include 或 D:\\SDK\\include"}
+                  onChange={(event) => setIncludePathDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addAdditionalIncludePath();
+                    }
+                  }}
+                />
+                <button aria-label="选择补充依赖目录" title="选择目录" disabled={loading} onClick={() => void chooseAdditionalIncludePath()}>▣</button>
+                <button aria-label="添加补充依赖路径" title="添加并重新扫描" disabled={loading} onClick={addAdditionalIncludePath}>添加</button>
+              </div>
+              <small className="include-path-hint">相对路径以当前工作区为基准；保存后会重新扫描并校验外部包含文件。</small>
+            </section>}
           </div>}
         </div>
       </aside>

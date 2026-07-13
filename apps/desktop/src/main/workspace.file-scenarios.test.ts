@@ -7,7 +7,8 @@ import {
   createHeader,
   deleteHeader,
   scanWorkspace,
-  updateHeaderContent
+  updateHeaderContent,
+  updateWorkspaceIncludePaths
 } from "./workspace";
 
 describe("workspace local file scenarios", () => {
@@ -138,6 +139,62 @@ struct BasePacket { int value; int sequence; };
       await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("uses workspace-scoped additional include paths without importing external directories", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "protovault-local-extra-include-workspace-"));
+    const dependencyRoot = await mkdtemp(resolve(tmpdir(), "protovault-local-extra-include-dependency-"));
+    try {
+      await mkdir(resolve(root, "headers"), { recursive: true });
+      await writeFile(resolve(dependencyRoot, "external_packet.hpp"), `#pragma once
+#include <cstdint>
+namespace external {
+struct DependencyPacket { std::uint32_t id; };
+}
+`, "utf8");
+      await writeFile(resolve(root, "headers", "consumer.hpp"), `#pragma once
+#include <external_packet.hpp>
+namespace local {
+struct ConsumerPacket { external::DependencyPacket dependency; };
+}
+`, "utf8");
+
+      const withoutSetting = await scanWorkspace(root);
+      expect(withoutSetting.diagnostics.some((diagnostic) => diagnostic.severity === "error" && diagnostic.message.includes("external_packet.hpp"))).toBe(true);
+
+      const configured = await updateWorkspaceIncludePaths({
+        workspaceRoot: root,
+        includePaths: [dependencyRoot]
+      });
+      expect(configured.additionalIncludePaths).toEqual([dependencyRoot]);
+      expect(configured.files.map((file) => file.relativePath)).toEqual(["headers/consumer.hpp"]);
+      expect(configured.types.map((type) => type.qualifiedName)).toContain("local::ConsumerPacket");
+      expect(configured.diagnostics.some((diagnostic) => diagnostic.severity === "error" && diagnostic.message.includes("external_packet.hpp"))).toBe(false);
+
+      const record = JSON.parse(await readFile(resolve(root, ".protocol", "workspace.json"), "utf8")) as {
+        settings: { additionalIncludePaths: string[] };
+      };
+      expect(record.settings.additionalIncludePaths).toEqual([dependencyRoot]);
+
+      await writeFile(resolve(dependencyRoot, "external_packet.hpp"), `#pragma once
+#include <cstdint>
+namespace external {
+struct DependencyPacket { std::uint32_t id; std::uint16_t revision; };
+}
+`, "utf8");
+      clearWorkspaceRuntimeCaches();
+      const afterExternalChange = await scanWorkspace(root);
+      expect(afterExternalChange.index?.parsedHeaders).toBe(1);
+      expect(afterExternalChange.types.map((type) => type.qualifiedName)).toContain("local::ConsumerPacket");
+
+      await expect(updateWorkspaceIncludePaths({
+        workspaceRoot: root,
+        includePaths: [resolve(root, "missing-include-directory")]
+      })).rejects.toThrow("补充依赖路径不存在或不是目录");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(dependencyRoot, { recursive: true, force: true });
+    }
+  }, 45_000);
 
   it("keeps the last valid in-memory IR when a previously valid Header breaks", async () => {
     const root = await mkdtemp(resolve(tmpdir(), "protovault-local-last-valid-"));

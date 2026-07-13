@@ -47,6 +47,7 @@ import type {
   UpdateHeaderContentInput,
   UpdateHeaderIncludesInput,
   UpdateNoteInput,
+  UpdateWorkspaceIncludePathsInput,
   WorkspaceExternalChange,
   WorkspaceScanProgress,
   WorkspaceView
@@ -93,6 +94,7 @@ import {
   updateField,
   updateHeaderContent,
   updateHeaderIncludes,
+  updateWorkspaceIncludePaths,
   updateNote,
   getGitStatus,
   getGitFileDiff,
@@ -305,6 +307,15 @@ app.whenReady().then(() => {
     return scanAndRemember(result.filePaths[0], event.sender);
   });
   ipcMain.handle("workspace:scan", (event, workspaceRoot: string) => scanAndRemember(workspaceRoot, event.sender));
+  ipcMain.handle("workspace:pick-include-path", async (_event, workspaceRoot: string) => {
+    const result = await dialog.showOpenDialog({
+      defaultPath: workspaceRoot,
+      properties: ["openDirectory"],
+      title: "选择补充 Header 依赖目录"
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+  ipcMain.handle("workspace:update-include-paths", (event, input: UpdateWorkspaceIncludePathsInput) => runWorkspaceMutation(event.sender, input, updateWorkspaceIncludePaths));
   ipcMain.handle("workspace:open-file-location", async (_event, input: { workspaceRoot: string; filePath: string }) => {
     const target = assertPathInsideWorkspace(input.workspaceRoot, input.filePath);
     await shell.showItemInFolder(target);

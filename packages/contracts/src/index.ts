@@ -374,6 +374,7 @@ export const workspaceViewSchema = z.object({
   name: z.string().min(1),
   rootPath: z.string().min(1),
   metadataPath: z.string().optional(),
+  additionalIncludePaths: z.array(z.string().min(1)),
   directories: z.array(workspaceDirectoryViewSchema),
   files: z.array(workspaceFileViewSchema),
   types: z.array(workspaceTypeViewSchema),

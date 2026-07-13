@@ -51,6 +51,7 @@ import type {
   UpdateHeaderContentInput,
   UpdateHeaderIncludesInput,
   UpdateNoteInput,
+  UpdateWorkspaceIncludePathsInput,
   WorkspaceExternalChange,
   WorkspaceScanProgress,
   WorkspaceLintReport,
@@ -63,6 +64,8 @@ export interface ProtoVaultDesktopApi {
   openWorkspace(): Promise<WorkspaceView | null>;
   scanWorkspace(workspaceRoot: string): Promise<WorkspaceView>;
   restoreLastWorkspace(): Promise<WorkspaceView | null>;
+  pickIncludePath(workspaceRoot: string): Promise<string | null>;
+  updateWorkspaceIncludePaths(input: UpdateWorkspaceIncludePathsInput): Promise<WorkspaceView>;
   openFileLocation(input: { workspaceRoot: string; filePath: string }): Promise<boolean>;
   onScanProgress(listener: (progress: WorkspaceScanProgress) => void): () => void;
   onExternalChange(listener: (change: WorkspaceExternalChange) => void): () => void;
@@ -124,6 +127,8 @@ contextBridge.exposeInMainWorld("protoVault", {
   openWorkspace: () => ipcRenderer.invoke("workspace:open"),
   scanWorkspace: (workspaceRoot) => ipcRenderer.invoke("workspace:scan", workspaceRoot),
   restoreLastWorkspace: () => ipcRenderer.invoke("workspace:restore-last"),
+  pickIncludePath: (workspaceRoot) => ipcRenderer.invoke("workspace:pick-include-path", workspaceRoot),
+  updateWorkspaceIncludePaths: (input) => ipcRenderer.invoke("workspace:update-include-paths", input),
   openFileLocation: (input) => ipcRenderer.invoke("workspace:open-file-location", input),
   onScanProgress: (listener) => {
     const wrapped = (_event: IpcRendererEvent, progress: WorkspaceScanProgress): void => listener(progress);

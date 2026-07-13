@@ -162,6 +162,11 @@ export interface WorkspaceView {
   name: string;
   rootPath: string;
   metadataPath?: string;
+  /**
+   * Extra include directories configured for this workspace only. They are
+   * passed to Clang as -I paths but are not treated as workspace source files.
+   */
+  additionalIncludePaths: string[];
   directories: WorkspaceDirectoryView[];
   files: WorkspaceFileView[];
   types: WorkspaceTypeView[];
@@ -342,6 +347,11 @@ export interface UpdateHeaderIncludesInput {
   workspaceRoot: string;
   headerPath: string;
   includeRelativePaths: string[];
+}
+
+export interface UpdateWorkspaceIncludePathsInput {
+  workspaceRoot: string;
+  includePaths: string[];
 }
 
 export interface RenameStructInput {

@@ -47,6 +47,7 @@ ProtoVault turns C++ headers into a structured, inspectable, versioned protocol 
 ## Feature overview
 
 - Workspace opening and recursive header discovery, including empty directories.
+- Workspace-scoped additional include paths for external Header dependencies; they are persisted locally and passed to Clang as `-I` without importing third-party directories into the protocol tree.
 - C++ header scanning through Clang AST.
 - Protocol IR for files, namespaces, structs, enums, fields, type refs, layout, metadata, diagnostics, snapshots/baselines, and semantic changes.
 - Struct/enum/field CRUD from the tree, context menu, F2, and editable tables.

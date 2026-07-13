@@ -32,6 +32,12 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
 
     await page.getByRole("button", { name: "加载示例项目" }).click();
     await expect(page.getByRole("button", { name: "新增数据结构" })).toBeEnabled({ timeout: 20_000 });
+    await page.getByRole("button", { name: "工作区设置" }).click();
+    const workspaceSettings = page.getByRole("dialog", { name: "工作区设置" });
+    await expect(workspaceSettings.getByText("补充依赖路径", { exact: true })).toBeVisible();
+    await expect(workspaceSettings.getByRole("textbox", { name: "补充依赖路径" })).toBeVisible();
+    await expect(workspaceSettings).toContainText("仅用于解析 Header 的 -I");
+    await workspaceSettings.getByRole("button", { name: "关闭设置" }).click();
     await expect(page.getByRole("button", { name: "新增枚举" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "新建 Header 文件" })).toBeEnabled();
     await page.getByRole("button", { name: "Lint", exact: true }).click();

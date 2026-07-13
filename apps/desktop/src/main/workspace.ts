@@ -70,6 +70,7 @@ import type {
   UpdateHeaderContentInput,
   UpdateHeaderIncludesInput,
   UpdateNoteInput,
+  UpdateWorkspaceIncludePathsInput,
   WorkspaceDirectoryView,
   WorkspaceDiagnostic,
   WorkspaceEnumValueView,
@@ -98,7 +99,7 @@ const CLANG_COMPAT_DIR = "clang-compat";
 let cachedClangPath: string | undefined;
 let cachedGitPath: string | undefined;
 const HEADER_PARSE_CACHE_LIMIT = 4096;
-const HEADER_PARSER_CACHE_VERSION = "5";
+const HEADER_PARSER_CACHE_VERSION = "6";
 const GIT_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 const headerParseCache = new Map<string, { fingerprint: string; types: WorkspaceTypeView[]; diagnostics: WorkspaceDiagnostic[] }>();
 const gitRepositoryContextCache = new Map<string, Promise<GitRepositoryContext | null>>();
@@ -276,8 +277,9 @@ function shouldSkipDirectory(name: string): boolean {
     || normalized.startsWith("cmake-build");
 }
 
-function includeRootsForHeaders(root: string, headers: string[]): string[] {
+function includeRootsForHeaders(root: string, headers: string[], additionalIncludeRoots: string[] = []): string[] {
   const uniqueRoots = new Set<string>([root]);
+  for (const includeRoot of additionalIncludeRoots) uniqueRoots.add(resolve(includeRoot));
   for (const header of headers) {
     let current = dirname(header);
     while (isInsideWorkspace(current, root)) {
@@ -666,6 +668,10 @@ interface WorkspaceMetadata {
   dataFlows: Record<string, { producers: string[]; consumers: string[] }>;
 }
 
+interface WorkspaceScanSettings {
+  additionalIncludePaths: string[];
+}
+
 interface SourceNoteScan {
   notes: Record<string, string>;
   targetIds: Set<string>;
@@ -673,6 +679,85 @@ interface SourceNoteScan {
 
 function metadataPath(root: string): string {
   return join(root, ".protocol", "meta", "metadata.json");
+}
+
+function workspaceRecordPath(root: string): string {
+  return join(root, ".protocol", "workspace.json");
+}
+
+function normalizeAdditionalIncludePaths(root: string, values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const normalized: string[] = [];
+  const identities = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.includes("\0")) continue;
+    const displayPath = trimmed.replaceAll("/", "\\");
+    const identity = resolve(isAbsolute(displayPath) ? displayPath : join(root, displayPath)).toLowerCase();
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    normalized.push(displayPath);
+  }
+  return normalized;
+}
+
+async function readWorkspaceSettings(root: string): Promise<WorkspaceScanSettings> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(workspaceRecordPath(root), "utf8")) as {
+      settings?: { additionalIncludePaths?: unknown };
+    };
+    return { additionalIncludePaths: normalizeAdditionalIncludePaths(root, parsed.settings?.additionalIncludePaths) };
+  } catch {
+    return { additionalIncludePaths: [] };
+  }
+}
+
+async function resolveAdditionalIncludeRoots(root: string, configuredPaths: string[]): Promise<{
+  roots: string[];
+  diagnostics: WorkspaceDiagnostic[];
+}> {
+  const roots: string[] = [];
+  const diagnostics: WorkspaceDiagnostic[] = [];
+  const seen = new Set<string>();
+  for (const configuredPath of configuredPaths) {
+    const target = resolve(isAbsolute(configuredPath) ? configuredPath : join(root, configuredPath));
+    const identity = target.toLowerCase();
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    try {
+      const stat = await fs.stat(target);
+      if (!stat.isDirectory()) throw new Error("不是目录");
+      roots.push(target);
+    } catch {
+      diagnostics.push({
+        severity: "warning",
+        message: `补充依赖路径不可用，已跳过：${configuredPath}`
+      });
+    }
+  }
+  return { roots, diagnostics };
+}
+
+async function writeWorkspaceSettings(root: string, additionalIncludePaths: string[]): Promise<void> {
+  const recordPath = workspaceRecordPath(root);
+  let record: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(await fs.readFile(recordPath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) record = parsed as Record<string, unknown>;
+  } catch {
+    // A first-time setting save intentionally creates the record before scanning.
+  }
+  const existingSettings = record.settings && typeof record.settings === "object" && !Array.isArray(record.settings)
+    ? record.settings as Record<string, unknown>
+    : {};
+  const nextRecord = {
+    ...record,
+    schemaVersion: 1,
+    workspace: record.workspace ?? { name: basename(root), rootPath: root },
+    settings: { ...existingSettings, additionalIncludePaths }
+  };
+  await atomicWriteFile(recordPath, `${JSON.stringify(nextRecord, null, 2)}\n`);
 }
 
 async function readMetadata(root: string): Promise<WorkspaceMetadata> {
@@ -1878,7 +1963,9 @@ async function scanHeader(
 async function validateHeaderContent(root: string, header: string, content: string): Promise<void> {
   const clang = await findClang();
   const discovery = await discoverWorkspace(root);
-  const includeArgs = await clangCommonArgs(includeRootsForHeaders(root, [header, ...discovery.headers]));
+  const settings = await readWorkspaceSettings(root);
+  const includeSettings = await resolveAdditionalIncludeRoots(root, settings.additionalIncludePaths);
+  const includeArgs = await clangCommonArgs(includeRootsForHeaders(root, [header, ...discovery.headers], includeSettings.roots));
   const tempPath = join(dirname(header), `.${basename(header)}.${process.pid}.${Date.now()}.validate${extname(header) || ".hpp"}`);
   await fs.writeFile(tempPath, content, "utf8");
   try {
@@ -1936,17 +2023,63 @@ async function readFileView(path: string, root: string): Promise<WorkspaceFileVi
   return { path, relativePath: relative(root, path).replaceAll("\\", "/"), includes, content, contentHash: contentHash(content) };
 }
 
-function headerDependencyFingerprints(root: string, files: WorkspaceFileView[], clang: string): Map<string, string> {
+async function headerDependencyFingerprints(
+  root: string,
+  files: WorkspaceFileView[],
+  clang: string,
+  additionalIncludeRoots: string[]
+): Promise<Map<string, string>> {
   const headerByRelativePath = new Map(files.map((file) => [normalizeRelativePath(file.relativePath), file.path]));
   const fileByPath = new Map(files.map((file) => [file.path, file]));
+  const workspacePathIdentities = new Set(files.map((file) => resolve(file.path).toLowerCase()));
   const dependencies = new Map(files.map((file) => [
     file.path,
     file.includes
       .map((includeValue) => resolveInternalInclude(root, file.path, includeValue, headerByRelativePath))
       .filter((value): value is string => Boolean(value))
   ]));
+  const externalContentHashes = new Map<string, { path: string; hash: string }>();
 
-  return new Map(files.map((file) => {
+  async function resolveExistingInclude(sourcePath: string, includeValue: string): Promise<string | undefined> {
+    const candidates = [resolve(dirname(sourcePath), includeValue), ...additionalIncludeRoots.map((includeRoot) => resolve(includeRoot, includeValue))];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const normalized = resolve(candidate);
+      const identity = normalized.toLowerCase();
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      try {
+        if ((await fs.stat(normalized)).isFile()) return normalized;
+      } catch {
+        // System and compiler-provided headers are intentionally not fingerprinted here.
+      }
+    }
+    return undefined;
+  }
+
+  async function visitExternalHeader(header: string, visited: Set<string>): Promise<void> {
+    const normalized = resolve(header);
+    const identity = normalized.toLowerCase();
+    if (visited.has(identity) || workspacePathIdentities.has(identity)) return;
+    visited.add(identity);
+    try {
+      const content = await fs.readFile(normalized, "utf8");
+      externalContentHashes.set(identity, { path: normalized, hash: contentHash(content) });
+      const includes = [...content.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((match) => match[1]);
+      for (const includeValue of includes) {
+        const next = await resolveExistingInclude(normalized, includeValue);
+        if (next) await visitExternalHeader(next, visited);
+      }
+    } catch {
+      // Clang will report the missing or unreadable dependency with a source location.
+    }
+  }
+
+  const includeRootsSignature = additionalIncludeRoots
+    .map((includeRoot) => resolve(includeRoot).toLowerCase())
+    .sort((left, right) => left.localeCompare(right))
+    .join("\n");
+  const fingerprints = await Promise.all(files.map(async (file) => {
     const reachable = new Set<string>();
     const stack = [file.path];
     while (stack.length > 0) {
@@ -1955,18 +2088,38 @@ function headerDependencyFingerprints(root: string, files: WorkspaceFileView[], 
       reachable.add(current);
       for (const dependency of dependencies.get(current) ?? []) stack.push(dependency);
     }
+    const externalReachable = new Set<string>();
+    for (const internalHeader of reachable) {
+      const source = fileByPath.get(internalHeader);
+      if (!source) continue;
+      for (const includeValue of source.includes) {
+        if (resolveInternalInclude(root, source.path, includeValue, headerByRelativePath)) continue;
+        const externalHeader = await resolveExistingInclude(source.path, includeValue);
+        if (externalHeader) await visitExternalHeader(externalHeader, externalReachable);
+      }
+    }
+    const externalEntries = [...externalReachable]
+      .map((identity) => {
+        const dependency = externalContentHashes.get(identity);
+        return dependency ? `external:${dependency.path.toLowerCase()}:${dependency.hash}` : `external:${identity}:missing`;
+      })
+      .sort((left, right) => left.localeCompare(right));
     const fingerprint = createHash("sha256")
       .update(HEADER_PARSER_CACHE_VERSION)
       .update("\0")
       .update(clang)
       .update("\0")
+      .update(includeRootsSignature)
+      .update("\0")
       .update([...reachable]
         .sort((left, right) => left.localeCompare(right))
         .map((path) => `${normalizeRelativePath(relative(root, path))}:${fileByPath.get(path)?.contentHash ?? "missing"}`)
+        .concat(externalEntries)
         .join("\n"))
       .digest("hex");
-    return [file.path, fingerprint];
+    return [file.path, fingerprint] as const;
   }));
+  return new Map(fingerprints);
 }
 
 function cachedHeaderEntry(header: string, fingerprint: string): { types: WorkspaceTypeView[]; diagnostics: WorkspaceDiagnostic[] } | undefined {
@@ -2007,13 +2160,16 @@ function readDirectoryView(path: string, root: string): WorkspaceDirectoryView {
 
 async function writeWorkspaceRecord(workspace: WorkspaceView): Promise<string> {
   const protocolRoot = join(workspace.rootPath, ".protocol");
-  const recordPath = join(protocolRoot, "workspace.json");
+  const recordPath = workspaceRecordPath(workspace.rootPath);
   const tempPath = join(protocolRoot, `workspace.${process.pid}.${Date.now()}.tmp`);
   const record = {
     schemaVersion: 1,
     workspace: {
       name: workspace.name,
       rootPath: workspace.rootPath
+    },
+    settings: {
+      additionalIncludePaths: workspace.additionalIncludePaths
     },
     scannedAt: new Date().toISOString(),
     index: workspace.index,
@@ -2081,6 +2237,8 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
   const stat = await fs.stat(root);
   if (!stat.isDirectory()) throw new Error("请选择工作区文件夹，而不是单个文件。");
 
+  const scanSettings = await readWorkspaceSettings(root);
+  const additionalIncludeRoots = await resolveAdditionalIncludeRoots(root, scanSettings.additionalIncludePaths);
   const discovery = await discoverWorkspace(root, options?.signal);
   const headers = discovery.headers;
   discardStaleHeaderCache(root, headers);
@@ -2101,7 +2259,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
     return file;
   });
   const contentByHeader = new Map(files.map((file) => [file.path, file.content]));
-  const diagnostics: WorkspaceView["diagnostics"] = [];
+  const diagnostics: WorkspaceView["diagnostics"] = [...additionalIncludeRoots.diagnostics];
   let scanner = "Clang AST";
   let types: WorkspaceTypeView[] = [];
   let cacheHits = 0;
@@ -2124,10 +2282,10 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
   } else {
     try {
       const clang = await findClang();
-      const includeRoots = includeRootsForHeaders(root, headers);
-      const dependencyFingerprints = headerDependencyFingerprints(root, files, clang);
+      const includeRoots = includeRootsForHeaders(root, headers, additionalIncludeRoots.roots);
+      const dependencyFingerprints = await headerDependencyFingerprints(root, files, clang, additionalIncludeRoots.roots);
       const recoveryHeaders = workspaceTypeDeclarationHeaders(files);
-      scanner = `Clang AST · ${workspaceIndex ? "SQLite Index · " : ""}${clang}`;
+      scanner = `Clang AST · ${workspaceIndex ? "SQLite Index · " : ""}${clang}${additionalIncludeRoots.roots.length > 0 ? ` · 补充依赖 ${additionalIncludeRoots.roots.length}` : ""}`;
       emitProgress(options, { phase: "parse", message: "正在启动 Clang AST 扫描…", current: 0, total: headers.length });
       let parsedHeaders = 0;
       const validResults = new Array<boolean>(headers.length).fill(false);
@@ -2263,6 +2421,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
   let workspace: WorkspaceView = {
     name: basename(root),
     rootPath: root,
+    additionalIncludePaths: scanSettings.additionalIncludePaths,
     directories,
     files,
     types,
@@ -2288,6 +2447,23 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
 
   emitProgress(options, { phase: "done", message: `扫描完成：${files.length} Headers · ${types.length} Types`, current: 1, total: 1 });
   return validateWorkspaceContract(workspace);
+}
+
+export async function updateWorkspaceIncludePaths(input: UpdateWorkspaceIncludePathsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const rootStat = await fs.stat(root);
+  if (!rootStat.isDirectory()) throw new Error("请选择工作区文件夹，而不是单个文件。");
+  const configuredPaths = normalizeAdditionalIncludePaths(root, input.includePaths);
+  for (const configuredPath of configuredPaths) {
+    const target = resolve(isAbsolute(configuredPath) ? configuredPath : join(root, configuredPath));
+    try {
+      if (!(await fs.stat(target)).isDirectory()) throw new Error("不是目录");
+    } catch {
+      throw new Error(`补充依赖路径不存在或不是目录：${configuredPath}`);
+    }
+  }
+  await writeWorkspaceSettings(root, configuredPaths);
+  return scanWorkspace(root);
 }
 
 export function clearWorkspaceRuntimeCaches(): void {
