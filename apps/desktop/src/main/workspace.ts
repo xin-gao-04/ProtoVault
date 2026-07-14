@@ -52,9 +52,12 @@ import type {
   GitTagInfo,
   GitWorkspaceInput,
   GitWorkspaceStatus,
+  PasteFieldsInput,
   RenameEnumInput,
   RenameHeaderInput,
   RenameStructInput,
+  ReorderFieldsInput,
+  ReorderStructsInput,
   SemanticChange,
   SemanticDiffReport,
   NetworkNodeKind,
@@ -728,6 +731,85 @@ function commentBlockBefore(lines: string[], lineIndex: number): SourceCommentBl
     }
   }
   return undefined;
+}
+
+interface SourceLineBlock {
+  id: string;
+  start: number;
+  end: number;
+  lines: string[];
+}
+
+function sourceLineEnding(content: string): "\r\n" | "\n" {
+  return content.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function assertExactOrder(currentIds: string[], orderedIds: string[], label: string): void {
+  if (orderedIds.length !== currentIds.length || new Set(orderedIds).size !== orderedIds.length) {
+    throw new Error(`${label}排序列表必须完整且不能包含重复项。`);
+  }
+  const current = new Set(currentIds);
+  if (orderedIds.some((id) => !current.has(id))) throw new Error(`${label}排序列表包含不属于当前对象的成员。`);
+}
+
+function replaceBlocksInSlots(lines: string[], blocks: SourceLineBlock[], orderedIds: string[]): string[] {
+  const slots = [...blocks].sort((left, right) => left.start - right.start);
+  for (let index = 1; index < slots.length; index += 1) {
+    if (slots[index - 1].end > slots[index].start) {
+      throw new Error("源码成员共享同一声明行或注释块，暂不能安全拖拽排序。");
+    }
+  }
+  const byId = new Map(blocks.map((block) => [block.id, block]));
+  const output = [...lines];
+  for (let index = slots.length - 1; index >= 0; index -= 1) {
+    const slot = slots[index];
+    const replacement = byId.get(orderedIds[index]);
+    if (!replacement) throw new Error("无法找到排序目标的源码块。");
+    output.splice(slot.start, slot.end - slot.start, ...replacement.lines);
+  }
+  return output;
+}
+
+function fieldSourceBlock(lines: string[], field: WorkspaceTypeView["fields"][number]): SourceLineBlock {
+  if (!field.location?.line) throw new Error(`字段 ${field.name} 缺少源码位置，暂不能拖拽排序。`);
+  const lineIndex = field.location.line - 1;
+  const line = lines[lineIndex] ?? "";
+  if (!new RegExp(`\\b${escapeRegExp(field.name)}\\b`).test(line) || !line.includes(";")) {
+    throw new Error(`无法在 Header 中定位字段声明行：${field.name}`);
+  }
+  const comment = commentBlockBefore(lines, lineIndex);
+  const start = comment?.start ?? lineIndex;
+  return { id: field.id, start, end: lineIndex + 1, lines: lines.slice(start, lineIndex + 1) };
+}
+
+function structDeclarationEndLineIndex(lines: string[], declarationLineIndex: number, name: string): number {
+  const sanitized = stripCommentsPreserveLines(lines.slice(declarationLineIndex).join("\n")).split(/\r?\n/);
+  let depth = 0;
+  let opened = false;
+  for (let offset = 0; offset < sanitized.length; offset += 1) {
+    const line = sanitized[offset] ?? "";
+    const opens = countOccurrences(line, "{");
+    const closes = countOccurrences(line, "}");
+    if (opens > 0) opened = true;
+    depth += opens - closes;
+    if (opened && depth === 0) {
+      if (!/}\s*;/.test(line)) throw new Error(`无法确认 struct ${name} 的声明结束位置。`);
+      return declarationLineIndex + offset + 1;
+    }
+  }
+  throw new Error(`无法在 Header 中定位 struct ${name} 的完整声明。`);
+}
+
+function structSourceBlock(lines: string[], type: WorkspaceTypeView): SourceLineBlock {
+  if (!type.location?.line) throw new Error(`struct ${type.name} 缺少源码位置，暂不能拖拽排序。`);
+  const declarationLineIndex = type.location.line - 1;
+  if (!new RegExp(`\\bstruct\\s+${escapeRegExp(type.name)}\\b`).test(lines[declarationLineIndex] ?? "")) {
+    throw new Error(`无法在 Header 中定位 struct ${type.name} 的声明起点。`);
+  }
+  const comment = commentBlockBefore(lines, declarationLineIndex);
+  const start = comment?.start ?? declarationLineIndex;
+  const end = structDeclarationEndLineIndex(lines, declarationLineIndex, type.name);
+  return { id: type.id, start, end, lines: lines.slice(start, end) };
 }
 
 async function atomicWriteFile(targetPath: string, content: string): Promise<void> {
@@ -4119,12 +4201,113 @@ export async function addField(input: AddFieldInput): Promise<WorkspaceView> {
   if (targetType.fields.some((field) => field.name === fieldName)) throw new Error(`字段已存在：${fieldName}`);
 
   const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
   const pattern = new RegExp(`(struct\\s+${targetType.name}\\s*\\{)([\\s\\S]*?)(\\n\\s*\\};)`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
   const body = match[2].trimEnd();
-  const nextBody = `${body}\n  ${renderFieldDeclaration(fieldType, fieldName, initializer)}`;
+  const nextBody = `${body}${lineEnding}  ${renderFieldDeclaration(fieldType, fieldName, initializer)}`;
   const nextContent = `${content.slice(0, match.index)}${match[1]}${nextBody}${match[3]}${content.slice(match.index + match[0].length)}`;
+  await validateHeaderContent(root, header, nextContent);
+  await atomicWriteFile(header, nextContent);
+  return scanWorkspace(root);
+}
+
+function uniquePastedFieldName(name: string, usedNames: Set<string>): string {
+  if (!usedNames.has(name)) {
+    usedNames.add(name);
+    return name;
+  }
+  let suffix = 1;
+  while (true) {
+    const candidate = suffix === 1 ? `${name}Copy` : `${name}Copy${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    suffix += 1;
+  }
+}
+
+function inlineCopiedNote(note: string | undefined): string {
+  return note?.replace(/\r?\n/g, " ").trim() ?? "";
+}
+
+export async function pasteFields(input: PasteFieldsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  if (input.fields.length === 0) throw new Error("字段剪贴板为空。");
+  if (input.fields.length > 256) throw new Error("一次最多粘贴 256 个字段。");
+  const workspace = await scanWorkspace(root);
+  const targetType = workspace.types.find((type) => type.id === input.typeId);
+  if (!targetType || targetType.kind !== "struct") throw new Error("只能向 struct 粘贴字段。");
+  const header = assertWorkspaceFile(root, targetType.file);
+  const usedNames = new Set(targetType.fields.map((field) => field.name));
+  const declarations = input.fields.map((field) => {
+    const fieldType = sanitizeCppType(field.fieldType);
+    const baseName = sanitizeCppIdentifier(field.fieldName, "字段名称");
+    const fieldName = uniquePastedFieldName(baseName, usedNames);
+    const initializer = sanitizeFieldInitializer(field.initializer);
+    const note = inlineCopiedNote(field.note);
+    return `  ${renderFieldDeclaration(fieldType, fieldName, initializer)}${note ? ` // ${note}` : ""}`;
+  });
+
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
+  const pattern = new RegExp(`(struct\\s+${targetType.name}\\s*\\{)([\\s\\S]*?)(\\n\\s*\\};)`);
+  const match = pattern.exec(content);
+  if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
+  const body = match[2].trimEnd();
+  const nextBody = `${body}${declarations.map((declaration) => `${lineEnding}${declaration}`).join("")}`;
+  const nextContent = `${content.slice(0, match.index)}${match[1]}${nextBody}${match[3]}${content.slice(match.index + match[0].length)}`;
+  await validateHeaderContent(root, header, nextContent);
+  await atomicWriteFile(header, nextContent);
+  return scanWorkspace(root);
+}
+
+export async function reorderFields(input: ReorderFieldsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const targetType = workspace.types.find((type) => type.id === input.typeId);
+  if (!targetType || targetType.kind !== "struct") throw new Error("只能调整 struct 字段顺序。");
+  const currentFields = [...targetType.fields].sort((left, right) => (left.location?.line ?? 0) - (right.location?.line ?? 0));
+  assertExactOrder(currentFields.map((field) => field.id), input.orderedFieldIds, "字段");
+  if (currentFields.every((field, index) => field.id === input.orderedFieldIds[index])) return workspace;
+
+  const header = assertWorkspaceFile(root, targetType.file);
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
+  const lines = content.split(/\r?\n/);
+  const blocks = currentFields.map((field) => fieldSourceBlock(lines, field));
+  const nextContent = replaceBlocksInSlots(lines, blocks, input.orderedFieldIds).join(lineEnding);
+  await validateHeaderContent(root, header, nextContent);
+  await atomicWriteFile(header, nextContent);
+  return scanWorkspace(root);
+}
+
+export async function reorderStructs(input: ReorderStructsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const header = assertWorkspaceFile(root, input.headerPath);
+  const workspace = await scanWorkspace(root);
+  const currentStructs = workspace.types
+    .filter((type) => type.kind === "struct" && resolve(type.file).toLowerCase() === header.toLowerCase())
+    .sort((left, right) => (left.location?.line ?? 0) - (right.location?.line ?? 0));
+  assertExactOrder(currentStructs.map((type) => type.id), input.orderedStructIds, "结构体");
+  if (currentStructs.every((type, index) => type.id === input.orderedStructIds[index])) return workspace;
+
+  const byId = new Map(currentStructs.map((type) => [type.id, type]));
+  for (let index = 0; index < currentStructs.length; index += 1) {
+    const desired = byId.get(input.orderedStructIds[index]);
+    if (!desired) throw new Error("无法找到要移动的结构体。");
+    if (desired.pack !== currentStructs[index].pack) {
+      throw new Error("目标位置使用了不同的 #pragma pack；为避免改变 ABI，已取消结构体排序。");
+    }
+  }
+
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
+  const lines = content.split(/\r?\n/);
+  const blocks = currentStructs.map((type) => structSourceBlock(lines, type));
+  const nextContent = replaceBlocksInSlots(lines, blocks, input.orderedStructIds).join(lineEnding);
   await validateHeaderContent(root, header, nextContent);
   await atomicWriteFile(header, nextContent);
   return scanWorkspace(root);

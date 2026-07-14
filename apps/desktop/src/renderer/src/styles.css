@@ -116,6 +116,7 @@ input, select, textarea { font: inherit; color: var(--text-normal); }
 .tree-branch { min-width: 0; }
 .tree-row { display: grid; grid-template-columns: 15px 21px minmax(0, 1fr) auto; align-items: center; gap: 6px; width: 100%; min-height: 30px; margin: 1px 0; padding: 4px 8px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--text-normal); text-align: left; font-size: 13px; font-weight: 520; }
 .tree-row:not(.member) { grid-template-columns: 18px minmax(0, 1fr); }
+.tree-row.type-reorderable { grid-template-columns: 18px 18px minmax(0, 1fr); }
 .tree-row span:nth-child(3), .node-label span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-row small { overflow: hidden; max-width: 150px; color: var(--text-faint); font: 10px var(--font-monospace); text-overflow: ellipsis; white-space: nowrap; }
 .tree-row:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
@@ -130,6 +131,11 @@ input, select, textarea { font: inherit; color: var(--text-normal); }
 .file-icon { border: 1px solid var(--text-faint); color: var(--text-muted); }
 .type-icon { border: 1px solid var(--interactive-accent); color: var(--text-accent-hover); }
 .field-icon { border: 1px solid var(--background-modifier-border); color: var(--text-muted); font-style: italic; }
+.tree-drag-handle, .field-drag-handle { display: inline-grid; place-items: center; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--text-faint); cursor: grab; user-select: none; }
+.tree-drag-handle { width: 18px; height: 24px; padding: 0; font-size: 14px; letter-spacing: -2px; }
+.tree-drag-handle:hover, .field-drag-handle:hover:not(:disabled) { background: var(--background-modifier-hover); color: var(--text-accent-hover); }
+.tree-drag-handle:active, .field-drag-handle:active { cursor: grabbing; }
+.tree-drag-handle:disabled { opacity: .25; cursor: default; }
 .workspace { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: radial-gradient(circle at 65% 35%, var(--background-secondary-alt) 0, var(--background-primary) 42%, var(--background-primary-alt) 100%); }
 .resize-handle { background: var(--background-primary); cursor: col-resize; position: relative; }
 .resize-handle::before { content: ""; position: absolute; inset: 0 2px; background: var(--background-modifier-border); transition: background .12s ease; }
@@ -235,6 +241,10 @@ th { color: var(--text-faint); font-size: 10px; letter-spacing: .12em; text-tran
 tbody tr:hover { background: color-mix(in srgb, var(--background-modifier-hover) 70%, transparent); }
 tr.selected-row { background: color-mix(in srgb, var(--interactive-accent) 16%, var(--background-primary)); box-shadow: inset 3px 0 0 var(--interactive-accent); }
 tr.dirty-row { background: color-mix(in srgb, var(--interactive-accent) 8%, transparent); }
+.field-row-tools { width: 72px; min-width: 72px; padding-right: 6px; padding-left: 10px; white-space: nowrap; }
+.field-row-tools input { width: 14px; height: 14px; margin: 0 9px 0 0; accent-color: var(--interactive-accent); vertical-align: middle; }
+.field-drag-handle { width: 24px; height: 24px; padding: 0; font: 700 12px var(--font-monospace); letter-spacing: -3px; vertical-align: middle; }
+.field-drag-handle:disabled { opacity: .28; cursor: default; }
 .inline-action { padding: 4px 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--interactive-normal); color: var(--text-muted); font-size: 11px; }
 .inline-action:hover { border-color: var(--interactive-accent); color: var(--text-accent-hover); background: var(--interactive-hover); }
 .inline-action.active { border-color: var(--interactive-accent); color: var(--text-accent-hover); background: var(--interactive-hover); }

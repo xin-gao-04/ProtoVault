@@ -36,9 +36,12 @@ import {
   listGitCommitGraph,
   listGitTags,
   lintWorkspace,
+  pasteFields,
   renameEnum,
   renameHeader,
   renameStruct,
+  reorderFields,
+  reorderStructs,
   updateNetworkLink,
   updateNetworkFlowView,
   updateNetworkNode,
@@ -475,6 +478,160 @@ struct Status {
       };
       expect(record.counts.headers).toBe(1);
       expect(record.types.map((type) => type.qualifiedName)).toContain("protovault::PacketHeader");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("copies field batches across structs and persists field and struct drag order", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "protovault-copy-reorder-"));
+    try {
+      await mkdir(resolve(root, "headers"), { recursive: true });
+      const headerPath = resolve(root, "headers", "messages.hpp");
+      await writeFile(headerPath, `#pragma once
+#include <cstdint>
+
+namespace demo {
+
+/// @brief Source packet
+struct Source {
+  /// Alpha preceding note
+  unsigned short alpha = 3;
+  std::uint32_t beta; // Beta inline note
+};
+
+/// @brief Target packet
+struct Target {
+  float existing = 1.0F; // Existing note
+};
+
+} // namespace demo
+`.replaceAll("\n", "\r\n"), "utf8");
+
+      let workspace = await scanWorkspace(root);
+      const source = workspace.types.find((type) => type.qualifiedName === "demo::Source")!;
+      let target = workspace.types.find((type) => type.qualifiedName === "demo::Target")!;
+      expect(source.fields.map((field) => [field.name, field.note, field.initializer])).toEqual([
+        ["alpha", "Alpha preceding note", "3"],
+        ["beta", "Beta inline note", undefined]
+      ]);
+
+      const copiedFields = source.fields.map((field) => ({
+        fieldType: field.type,
+        fieldName: field.name,
+        initializer: field.initializer,
+        note: field.note
+      }));
+      workspace = await pasteFields({ workspaceRoot: root, typeId: target.id, fields: copiedFields });
+      target = workspace.types.find((type) => type.qualifiedName === "demo::Target")!;
+      expect(target.fields.map((field) => [field.name, field.type, field.initializer, field.note])).toEqual([
+        ["existing", "float", "1.0F", "Existing note"],
+        ["alpha", "unsigned short", "3", "Alpha preceding note"],
+        ["beta", "std::uint32_t", undefined, "Beta inline note"]
+      ]);
+
+      workspace = await pasteFields({ workspaceRoot: root, typeId: target.id, fields: copiedFields });
+      target = workspace.types.find((type) => type.qualifiedName === "demo::Target")!;
+      expect(target.fields.map((field) => field.name)).toEqual(["existing", "alpha", "beta", "alphaCopy", "betaCopy"]);
+
+      const reorderedNames = ["beta", "existing", "alphaCopy", "alpha", "betaCopy"];
+      const orderedFieldIds = reorderedNames.map((name) => target.fields.find((field) => field.name === name)!.id);
+      workspace = await reorderFields({ workspaceRoot: root, typeId: target.id, orderedFieldIds });
+      target = workspace.types.find((type) => type.qualifiedName === "demo::Target")!;
+      expect(target.fields.map((field) => field.name)).toEqual(reorderedNames);
+      expect(target.fields.find((field) => field.name === "alpha")?.note).toBe("Alpha preceding note");
+      expect(target.fields.find((field) => field.name === "alphaCopy")?.initializer).toBe("3");
+
+      const structs = workspace.types.filter((type) => type.kind === "struct" && type.file === headerPath);
+      workspace = await reorderStructs({
+        workspaceRoot: root,
+        headerPath,
+        orderedStructIds: [structs.find((type) => type.name === "Target")!.id, structs.find((type) => type.name === "Source")!.id]
+      });
+      const content = await readFile(headerPath, "utf8");
+      expect(content.indexOf("struct Target")).toBeLessThan(content.indexOf("struct Source"));
+      expect(content.indexOf("/// @brief Target packet")).toBeLessThan(content.indexOf("struct Target"));
+      expect(content.indexOf("/// @brief Source packet")).toBeLessThan(content.indexOf("struct Source"));
+      expect(content.replaceAll("\r\n", "")).not.toContain("\n");
+      expect(workspace.types
+        .filter((type) => type.kind === "struct")
+        .sort((left, right) => (left.location?.line ?? 0) - (right.location?.line ?? 0))
+        .map((type) => type.name)).toEqual(["Target", "Source"]);
+      expect(workspace.diagnostics).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("rejects incomplete or dependency-breaking reorder operations without changing source", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "protovault-reorder-guard-"));
+    try {
+      await mkdir(resolve(root, "headers"), { recursive: true });
+      const headerPath = resolve(root, "headers", "dependency.hpp");
+      await writeFile(headerPath, `#pragma once
+namespace demo {
+struct Provider {
+  int value;
+};
+struct Consumer {
+  Provider payload;
+  int sequence;
+};
+}
+`, "utf8");
+      const workspace = await scanWorkspace(root);
+      const provider = workspace.types.find((type) => type.qualifiedName === "demo::Provider")!;
+      const consumer = workspace.types.find((type) => type.qualifiedName === "demo::Consumer")!;
+      const before = await readFile(headerPath, "utf8");
+
+      await expect(reorderFields({
+        workspaceRoot: root,
+        typeId: consumer.id,
+        orderedFieldIds: [consumer.fields[0]!.id]
+      })).rejects.toThrow("必须完整");
+      await expect(readFile(headerPath, "utf8")).resolves.toBe(before);
+
+      await expect(reorderStructs({
+        workspaceRoot: root,
+        headerPath,
+        orderedStructIds: [consumer.id, provider.id]
+      })).rejects.toThrow("已取消写入");
+      await expect(readFile(headerPath, "utf8")).resolves.toBe(before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("rejects struct moves across incompatible pragma pack slots", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "protovault-reorder-pack-"));
+    try {
+      await mkdir(resolve(root, "headers"), { recursive: true });
+      const headerPath = resolve(root, "headers", "packed.hpp");
+      await writeFile(headerPath, `#pragma once
+#pragma pack(push, 1)
+struct PackedPacket {
+  char code;
+  int value;
+};
+#pragma pack(pop)
+struct NaturalPacket {
+  char code;
+  int value;
+};
+`, "utf8");
+      const workspace = await scanWorkspace(root);
+      const packed = workspace.types.find((type) => type.name === "PackedPacket")!;
+      const natural = workspace.types.find((type) => type.name === "NaturalPacket")!;
+      expect(packed.pack).toBe(1);
+      expect(natural.pack).toBeUndefined();
+      const before = await readFile(headerPath, "utf8");
+
+      await expect(reorderStructs({
+        workspaceRoot: root,
+        headerPath,
+        orderedStructIds: [natural.id, packed.id]
+      })).rejects.toThrow("#pragma pack");
+      await expect(readFile(headerPath, "utf8")).resolves.toBe(before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

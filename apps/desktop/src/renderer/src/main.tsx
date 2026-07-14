@@ -51,6 +51,7 @@ type FieldTypeOption = { group: "composite" | "base"; value: string; label: stri
 type DirtyStructuralEdit =
   | { kind: "field"; typeId: string; fieldId: string; fieldName: string; fieldType: string; fieldInitializer: string; savedFieldName: string; savedFieldType: string; savedFieldInitializer: string }
   | { kind: "enum-value"; typeId: string; valueId: string; valueName: string; valueNumber: string; savedValueName: string; savedValueNumber: string };
+type CopiedFieldTemplate = { fieldType: string; fieldName: string; initializer?: string; note?: string };
 type CenterViewMode = "workspace" | "graph" | "network" | "git" | "manual";
 type NetworkTabMode = "nodes" | "links" | "bindings" | "flows" | "flow-canvas";
 type NavigationSnapshot = {
@@ -265,6 +266,8 @@ function App(): React.JSX.Element {
   const [editingEnumValueId, setEditingEnumValueId] = React.useState<string | null>(null);
   const [dirtyNotes, setDirtyNotes] = React.useState<Record<string, string>>({});
   const [dirtyStructuralEdits, setDirtyStructuralEdits] = React.useState<Record<string, DirtyStructuralEdit>>({});
+  const [fieldClipboard, setFieldClipboard] = React.useState<CopiedFieldTemplate[]>([]);
+  const [selectedFieldIds, setSelectedFieldIds] = React.useState<string[]>([]);
   const [sourceDrafts, setSourceDrafts] = React.useState<Record<string, string>>({});
   const [tabs, setTabs] = React.useState<WorkspaceTab[]>([]);
   const [previewTab, setPreviewTab] = React.useState<WorkspaceTab | null>(null);
@@ -471,6 +474,20 @@ function App(): React.JSX.Element {
       void saveActiveChanges();
       return;
     }
+    if (!textEntryActive && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && selectedType?.kind === "struct") {
+      if (window.getSelection()?.toString()) return;
+      const fields = selectedType.fields.filter((field) => selectedFieldIds.includes(field.id) || (selectedFieldIds.length === 0 && field.id === selectedMemberId));
+      if (fields.length > 0) {
+        event.preventDefault();
+        copyFieldTemplates(selectedType, fields);
+      }
+      return;
+    }
+    if (!textEntryActive && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v" && selectedType?.kind === "struct" && fieldClipboard.length > 0) {
+      event.preventDefault();
+      void pasteFieldTemplates(selectedType);
+      return;
+    }
     if (event.key === "F2") {
       if (textEntryActive) return;
       event.preventDefault();
@@ -623,6 +640,10 @@ function App(): React.JSX.Element {
       window.removeEventListener("keydown", handleGlobalKeyDown);
     };
   }, [handleGlobalClick, handleGlobalKeyDown]);
+
+  React.useEffect(() => {
+    setSelectedFieldIds([]);
+  }, [selectedTypeId]);
 
   async function openWorkspace(sample: boolean): Promise<void> {
     setLoading(true);
@@ -1440,6 +1461,72 @@ function App(): React.JSX.Element {
     });
   }
 
+  function copyFieldTemplates(type: WorkspaceTypeView, fields: WorkspaceFieldView[]): void {
+    const copied = fields.map((field) => {
+      const edit = dirtyStructuralEdits[field.id];
+      return {
+        fieldType: edit?.kind === "field" ? edit.fieldType : field.type,
+        fieldName: edit?.kind === "field" ? edit.fieldName : field.name,
+        initializer: edit?.kind === "field" ? edit.fieldInitializer : field.initializer,
+        note: dirtyNotes[field.id] ?? field.note
+      };
+    });
+    setFieldClipboard(copied);
+    setUiNotice(`已复制 ${copied.length} 个字段，可切换到其他 Struct 后粘贴`);
+    if (type.id !== selectedTypeId) openTypeTab(type);
+  }
+
+  async function pasteFieldTemplates(type: WorkspaceTypeView): Promise<boolean> {
+    if (!workspace || type.kind !== "struct" || fieldClipboard.length === 0) return false;
+    if (dirtyNotes[type.id] !== undefined || type.fields.some((field) => dirtyStructuralEdits[field.id] !== undefined || dirtyNotes[field.id] !== undefined)) {
+      setUiNotice("目标 Struct 存在未保存修改，请先 Ctrl+S 保存后再粘贴");
+      return false;
+    }
+    const options = buildFieldTypeOptions(workspace, type);
+    for (const field of fieldClipboard) {
+      const typeError = validateFieldTypeValue(field.fieldType, options);
+      if (typeError) {
+        setUiNotice(`无法粘贴字段 ${field.fieldName}：${typeError}`);
+        return false;
+      }
+    }
+    return runWorkspaceAction(async () => {
+      const result = await window.protoVault.pasteFields({ workspaceRoot: workspace.rootPath, typeId: type.id, fields: fieldClipboard });
+      applyWorkspaceResult(result, { selectTypeName: type.name });
+      setSelectedFieldIds([]);
+      setUiNotice(`已向 ${type.name} 粘贴 ${fieldClipboard.length} 个字段；重名字段已自动添加 Copy 后缀`);
+    });
+  }
+
+  async function reorderFieldsInType(type: WorkspaceTypeView, orderedFieldIds: string[]): Promise<boolean> {
+    if (!workspace || type.kind !== "struct") return false;
+    if (dirtyNotes[type.id] !== undefined || type.fields.some((field) => dirtyStructuralEdits[field.id] !== undefined || dirtyNotes[field.id] !== undefined)) {
+      setUiNotice("存在未保存修改，请先 Ctrl+S 保存后再拖动排序");
+      return false;
+    }
+    return runWorkspaceAction(async () => {
+      const result = await window.protoVault.reorderFields({ workspaceRoot: workspace.rootPath, typeId: type.id, orderedFieldIds });
+      applyWorkspaceResult(result, { selectTypeName: type.name });
+      setUiNotice(`已更新 ${type.name} 的字段顺序并同步到 Header`);
+    });
+  }
+
+  async function reorderStructsInHeader(headerPath: string, orderedStructIds: string[]): Promise<boolean> {
+    if (!workspace) return false;
+    const headerTypes = workspace.types.filter((type) => normalizePath(type.file) === normalizePath(headerPath));
+    const headerMemberIds = new Set(headerTypes.flatMap((type) => [type.id, ...type.fields.map((field) => field.id), ...type.values.map((value) => value.id)]));
+    if (Object.keys(dirtyStructuralEdits).some((id) => headerMemberIds.has(id)) || Object.keys(dirtyNotes).some((id) => headerMemberIds.has(id))) {
+      setUiNotice("当前 Header 存在未保存改动，请先 Ctrl+S 保存后再调整结构体顺序");
+      return false;
+    }
+    const selectedName = selectedType?.name;
+    return runWorkspaceAction(async () => {
+      const result = await window.protoVault.reorderStructs({ workspaceRoot: workspace.rootPath, headerPath, orderedStructIds });
+      applyWorkspaceResult(result, selectedName ? { selectTypeName: selectedName } : undefined);
+      setUiNotice("结构体顺序已同步到 Header；依赖或 ABI 不安全的移动会被自动拒绝");
+    });
+  }
+
   async function updateFieldFromForm(): Promise<void> {
     if (!workspace || selectedType?.kind !== "struct" || !editingFieldId) return;
     const nextFieldType = fieldType.trim();
@@ -2207,6 +2294,8 @@ function App(): React.JSX.Element {
                   onSelectMember={(parent, memberId) => previewTypeTab(parent, memberId)}
                   onPinMember={(parent, memberId) => openTypeTab(parent, memberId)}
                   onOpenContextMenu={openContextMenu}
+                  reorderEnabled={!treeSearchQuery.trim()}
+                  onReorderStructs={(headerPath, orderedStructIds) => { void reorderStructsInHeader(headerPath, orderedStructIds); }}
                 /> : <p className="tree-no-results">没有匹配的协议节点</p>}
               </nav>
             : <div className="tree-empty"><p>打开工作区后，这里会显示 Header、协议类型与字段。</p></div>}
@@ -2453,6 +2542,8 @@ function App(): React.JSX.Element {
           fieldTypeOptions={selectedFieldTypeOptions}
           dirtyNotes={dirtyNotes}
           dirtyStructuralEdits={dirtyStructuralEdits}
+          selectedFieldIds={selectedFieldIds}
+          clipboardCount={fieldClipboard.length}
           onEditType={() => openStructuredAction(selectedType.kind === "struct" ? "edit-struct" : "edit-enum")}
           onAddFieldInline={addFieldInline}
           onAddEnumValueInline={addEnumValueInline}
@@ -2463,6 +2554,10 @@ function App(): React.JSX.Element {
           onSelectMember={setSelectedMemberId}
           onLocateMemberInTree={locateMemberInTree}
           onNoteChange={updateNoteDraft}
+          onFieldSelectionChange={setSelectedFieldIds}
+          onCopyFields={(fields) => copyFieldTemplates(selectedType, fields)}
+          onPasteFields={() => pasteFieldTemplates(selectedType)}
+          onReorderFields={(orderedFieldIds) => reorderFieldsInType(selectedType, orderedFieldIds)}
           onOpenContextMenu={openContextMenu}
           onRequestConfirm={requestConfirm}
         />}
@@ -2513,6 +2608,9 @@ function App(): React.JSX.Element {
           onDeleteType={(type) => runContextAction(() => { void deleteTypeWithConfirm(type); })}
           onDeleteField={(type, field) => runContextAction(() => { void deleteFieldWithConfirm(type, field); })}
           onDeleteEnumValue={(type, value) => runContextAction(() => { void deleteEnumValueWithConfirm(type, value); })}
+          onCopyField={(type, field) => runContextAction(() => copyFieldTemplates(type, [field]))}
+          onPasteFields={(type) => runContextAction(() => { void pasteFieldTemplates(type); })}
+          clipboardCount={fieldClipboard.length}
         />}
       </section>
       <div
@@ -2637,7 +2735,19 @@ function sortTree(nodes: ProtocolTreeNode[]): ProtocolTreeNode[] {
       if (node.kind === "type") return node;
       return { ...node, children: sortTree(node.children) };
     })
-    .sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
+    .sort((a, b) => {
+      if (a.kind === "type" && b.kind === "type") return (a.type.location?.line ?? 0) - (b.type.location?.line ?? 0);
+      return order[a.kind] - order[b.kind] || a.name.localeCompare(b.name);
+    });
+}
+
+function moveIdToTarget(ids: string[], sourceId: string, targetId: string): string[] {
+  const sourceIndex = ids.indexOf(sourceId);
+  const targetIndex = ids.indexOf(targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return ids;
+  const next = ids.filter((id) => id !== sourceId);
+  next.splice(targetIndex, 0, sourceId);
+  return next;
 }
 
 function findTreePath(nodes: ProtocolTreeNode[], targetId: string): string[] {
@@ -3074,6 +3184,8 @@ function TreeNodes({
   onSelectMember,
   onPinMember,
   onOpenContextMenu,
+  reorderEnabled,
+  onReorderStructs,
   level = 0
 }: {
   nodes: ProtocolTreeNode[];
@@ -3089,6 +3201,8 @@ function TreeNodes({
   onSelectMember(parent: WorkspaceTypeView, memberId: string): void;
   onPinMember(parent: WorkspaceTypeView, memberId: string): void;
   onOpenContextMenu(event: React.MouseEvent, target: ContextMenuState["target"]): void;
+  reorderEnabled: boolean;
+  onReorderStructs(headerPath: string, orderedStructIds: string[]): void;
   level?: number;
 }): React.JSX.Element {
   return <div className="tree-level" style={{ "--level": level } as React.CSSProperties}>
@@ -3100,7 +3214,7 @@ function TreeNodes({
             <button className="disclosure" aria-label={`${expanded ? "折叠" : "展开"}目录 ${node.name}`} aria-expanded={expanded} onClick={() => onToggleNode(node.id)}>{expanded ? "▾" : "▸"}</button>
             <button className="node-label folder-label" aria-label={`目录 ${node.name}`} onClick={() => onToggleNode(node.id)}><span className="icon folder-icon">■</span><span>{node.name}</span></button>
           </div>
-          {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} level={level + 1} />}
+          {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} reorderEnabled={reorderEnabled} onReorderStructs={onReorderStructs} level={level + 1} />}
         </div>;
       }
       if (node.kind === "file") {
@@ -3110,17 +3224,43 @@ function TreeNodes({
             <button className="disclosure" aria-label={`${expanded ? "折叠" : "展开"} Header ${node.file.relativePath}`} aria-expanded={expanded} onClick={() => onToggleNode(node.id)}>{expanded ? "▾" : "▸"}</button>
             <button className="node-label" aria-label={`打开 Header ${node.file.relativePath}`} onClick={() => onSelectFile(node.file)} onDoubleClick={() => onPinFile(node.file)}><span className="icon file-icon">H</span><span>{node.name}</span>{node.file.encoding !== "utf8" && <small>{headerEncodingLabel(node.file.encoding)}</small>}</button>
           </div>
-          {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} level={level + 1} />}
+          {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} reorderEnabled={reorderEnabled} onReorderStructs={onReorderStructs} level={level + 1} />}
         </div>;
       }
       if (node.kind === "type") {
         const expanded = expandedNodeIds.has(node.id);
+        const siblingStructIds = nodes.filter((item): item is Extract<ProtocolTreeNode, { kind: "type" }> => item.kind === "type" && item.type.kind === "struct").map((item) => item.type.id);
         return <div className="tree-branch" key={node.id}>
-          <div className={node.type.id === selectedTypeId && !selectedMemberId ? "tree-row active" : "tree-row"} data-tree-node-id={node.id} onContextMenu={(event) => onOpenContextMenu(event, { kind: "type", type: node.type })}>
+          <div
+            className={`${node.type.id === selectedTypeId && !selectedMemberId ? "tree-row active" : "tree-row"}${node.type.kind === "struct" ? " type-reorderable" : ""}`}
+            data-tree-node-id={node.id}
+            onContextMenu={(event) => onOpenContextMenu(event, { kind: "type", type: node.type })}
+            onDragOver={(event) => { if (reorderEnabled && node.type.kind === "struct") event.preventDefault(); }}
+            onDrop={(event) => {
+              if (!reorderEnabled || node.type.kind !== "struct") return;
+              event.preventDefault();
+              const sourceId = event.dataTransfer.getData("application/x-protovault-struct");
+              if (!sourceId || sourceId === node.type.id || !siblingStructIds.includes(sourceId)) return;
+              onReorderStructs(node.type.file, moveIdToTarget(siblingStructIds, sourceId, node.type.id));
+            }}
+          >
             <button className="disclosure" aria-label={`${expanded ? "折叠" : "展开"}类型 ${node.type.qualifiedName}`} aria-expanded={expanded} onClick={() => onToggleNode(node.id)}>{expanded ? "▾" : "▸"}</button>
+            {node.type.kind === "struct" && <button
+              className="tree-drag-handle"
+              aria-label={`拖动结构体 ${node.type.qualifiedName}`}
+              title={reorderEnabled ? "拖动调整当前 Header 内的结构体顺序" : "清空树图搜索后可调整结构体顺序"}
+              draggable={reorderEnabled}
+              disabled={!reorderEnabled}
+              onClick={(event) => event.stopPropagation()}
+              onDragStart={(event) => {
+                event.stopPropagation();
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("application/x-protovault-struct", node.type.id);
+              }}
+            >⋮</button>}
             <button className="node-label" aria-label={node.type.qualifiedName} onClick={() => onSelectType(node.type)} onDoubleClick={() => onPinType(node.type)}><span className="icon type-icon">{node.type.kind === "struct" ? "S" : "E"}</span><span>{node.name}</span></button>
           </div>
-          {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} level={level + 1} />}
+          {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} reorderEnabled={reorderEnabled} onReorderStructs={onReorderStructs} level={level + 1} />}
         </div>;
       }
       return <button className={node.id === selectedMemberId ? "tree-row member active" : "tree-row member"} data-tree-node-id={node.id} key={node.id} aria-label={`${node.parent.name} ${node.name}`} onClick={() => onSelectMember(node.parent, node.id)} onDoubleClick={() => onPinMember(node.parent, node.id)} onContextMenu={(event) => node.field ? onOpenContextMenu(event, { kind: "field", type: node.parent, field: node.field }) : node.enumValue ? onOpenContextMenu(event, { kind: "enum-value", type: node.parent, value: node.enumValue }) : undefined}>
@@ -3552,6 +3692,8 @@ function ProtocolEditor({
   fieldTypeOptions,
   dirtyNotes,
   dirtyStructuralEdits,
+  selectedFieldIds,
+  clipboardCount,
   onEditType,
   onAddFieldInline,
   onAddEnumValueInline,
@@ -3562,6 +3704,10 @@ function ProtocolEditor({
   onSelectMember,
   onLocateMemberInTree,
   onNoteChange,
+  onFieldSelectionChange,
+  onCopyFields,
+  onPasteFields,
+  onReorderFields,
   onOpenContextMenu,
   onRequestConfirm
 }: {
@@ -3572,6 +3718,8 @@ function ProtocolEditor({
   fieldTypeOptions: FieldTypeOption[];
   dirtyNotes: Record<string, string>;
   dirtyStructuralEdits: Record<string, DirtyStructuralEdit>;
+  selectedFieldIds: string[];
+  clipboardCount: number;
   onEditType(): void;
   onAddFieldInline(type: WorkspaceTypeView, fieldType: string, fieldName: string, initializer: string): Promise<boolean>;
   onAddEnumValueInline(type: WorkspaceTypeView, valueName: string, valueNumber: string): Promise<boolean>;
@@ -3582,6 +3730,10 @@ function ProtocolEditor({
   onSelectMember(memberId: string): void;
   onLocateMemberInTree(type: WorkspaceTypeView, memberId: string): void;
   onNoteChange(targetId: string, value: string, savedValue: string): void;
+  onFieldSelectionChange(fieldIds: string[]): void;
+  onCopyFields(fields: WorkspaceFieldView[]): void;
+  onPasteFields(): Promise<boolean>;
+  onReorderFields(orderedFieldIds: string[]): Promise<boolean>;
   onOpenContextMenu(event: React.MouseEvent, target: ContextMenuState["target"]): void;
   onRequestConfirm(dialog: ConfirmDialogState): Promise<boolean>;
 }): React.JSX.Element {
@@ -3594,6 +3746,7 @@ function ProtocolEditor({
   const [editingEnumValueId, setEditingEnumValueId] = React.useState<string | null>(null);
   const [draftEnumValueName, setDraftEnumValueName] = React.useState("NewValue");
   const [draftEnumValueNumber, setDraftEnumValueNumber] = React.useState("");
+  const fieldSelectionAnchorRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     setAddingField(false);
@@ -3605,6 +3758,7 @@ function ProtocolEditor({
     setEditingEnumValueId(null);
     setDraftEnumValueName("NewValue");
     setDraftEnumValueNumber("");
+    fieldSelectionAnchorRef.current = null;
   }, [type.id]);
 
   function beginAddField(): void {
@@ -3716,12 +3870,58 @@ function ProtocolEditor({
       onLocateMemberInTree(type, memberId);
       return;
     }
+    if (type.kind === "struct") {
+      if (event.shiftKey) selectFieldRange(memberId);
+      else fieldSelectionAnchorRef.current = memberId;
+    }
     onSelectMember(memberId);
   }
 
   const typeDirty = dirtyNotes[type.id] !== undefined
     || type.fields.some((field) => dirtyNotes[field.id] !== undefined || dirtyStructuralEdits[field.id] !== undefined)
     || type.values.some((value) => dirtyNotes[value.id] !== undefined || dirtyStructuralEdits[value.id] !== undefined);
+
+  const selectedFields = type.fields.filter((field) => selectedFieldIds.includes(field.id));
+  const allFieldsSelected = type.fields.length > 0 && selectedFields.length === type.fields.length;
+
+  function toggleAllFields(): void {
+    onFieldSelectionChange(allFieldsSelected ? [] : type.fields.map((field) => field.id));
+    fieldSelectionAnchorRef.current = allFieldsSelected ? null : type.fields[0]?.id ?? null;
+  }
+
+  function selectFieldRange(fieldId: string): void {
+    const anchorId = fieldSelectionAnchorRef.current;
+    const anchorIndex = anchorId ? type.fields.findIndex((field) => field.id === anchorId) : -1;
+    const targetIndex = type.fields.findIndex((field) => field.id === fieldId);
+    if (anchorIndex < 0 || targetIndex < 0) {
+      onFieldSelectionChange([...new Set([...selectedFieldIds, fieldId])]);
+      fieldSelectionAnchorRef.current = fieldId;
+      return;
+    }
+    const start = Math.min(anchorIndex, targetIndex);
+    const end = Math.max(anchorIndex, targetIndex);
+    const rangeIds = type.fields.slice(start, end + 1).map((field) => field.id);
+    onFieldSelectionChange([...new Set([...selectedFieldIds, ...rangeIds])]);
+  }
+
+  function toggleField(fieldId: string, shiftKey = false): void {
+    if (shiftKey) {
+      selectFieldRange(fieldId);
+      return;
+    }
+    onFieldSelectionChange(selectedFieldIds.includes(fieldId)
+      ? selectedFieldIds.filter((id) => id !== fieldId)
+      : [...selectedFieldIds, fieldId]);
+    fieldSelectionAnchorRef.current = fieldId;
+  }
+
+  async function dropField(event: React.DragEvent, targetFieldId: string): Promise<void> {
+    event.preventDefault();
+    if (typeDirty || loading) return;
+    const sourceId = event.dataTransfer.getData("application/x-protovault-field");
+    if (!sourceId || sourceId === targetFieldId || !type.fields.some((field) => field.id === sourceId)) return;
+    await onReorderFields(moveIdToTarget(type.fields.map((field) => field.id), sourceId, targetFieldId));
+  }
 
   async function finishRowEditFromBlankClick(event: React.MouseEvent<HTMLDivElement>): Promise<void> {
     const target = event.target as HTMLElement;
@@ -3750,6 +3950,8 @@ function ProtocolEditor({
       <div><p className="eyebrow">{type.kind}</p><h2>{type.name}</h2><p>{type.qualifiedName}</p></div>
       <div className="editor-actions">
         <span className={typeDirty ? "status dirty" : "status"}>{typeDirty ? "未保存 · Ctrl+S" : "AST 已同步"}</span>
+        {type.kind === "struct" && <button className="inline-action" disabled={selectedFields.length === 0} onClick={() => onCopyFields(selectedFields)}>复制字段 ({selectedFields.length})</button>}
+        {type.kind === "struct" && <button className="inline-action" disabled={clipboardCount === 0 || typeDirty || loading} onClick={() => void onPasteFields()}>粘贴字段 ({clipboardCount})</button>}
         {type.kind === "struct" && <button className="inline-action" disabled={loading} onClick={beginAddField}>添加字段</button>}
         {type.kind === "enum" && <button className="inline-action" disabled={loading} onClick={beginAddEnumValue}>添加枚举项</button>}
         <button className="inline-action" onClick={onEditType}>{type.kind === "struct" ? "编辑 Struct" : "编辑 Enum"}</button>
@@ -3763,20 +3965,45 @@ function ProtocolEditor({
       {noteEditor(type, `${type.name} 类型注释`)}
     </section>
     <div className="table-scroll">
-    {type.kind === "struct" ? <table><thead><tr><th>字段</th><th>类型</th><th>初始值</th><th>注释</th></tr></thead><tbody>
+    {type.kind === "struct" ? <table><thead><tr><th className="field-row-tools" aria-label="批量选择字段"><input type="checkbox" aria-label={`选择 ${type.name} 全部字段`} checked={allFieldsSelected} onChange={toggleAllFields} /></th><th>字段</th><th>类型</th><th>初始值</th><th>注释</th></tr></thead><tbody>
       {type.fields.map((field) => {
         const editing = editingFieldId === field.id;
         const edit = dirtyStructuralEdits[field.id];
         const displayName = edit?.kind === "field" ? edit.fieldName : field.name;
+        const displayType = edit?.kind === "field" ? edit.fieldType : field.type;
         const displayInitializer = edit?.kind === "field" ? edit.fieldInitializer : field.initializer ?? "";
         const dirty = edit !== undefined || dirtyNotes[field.id] !== undefined;
         return <tr
           className={`${field.id === selectedMemberId ? "selected-row" : ""}${dirty ? " dirty-row" : ""}`.trim() || undefined}
           key={field.id}
+          aria-label={`${displayName} ${displayType}${displayInitializer ? ` ${displayInitializer}` : ""}${noteValue(field) ? ` ${noteValue(field)}` : ""}`}
           onClick={(event) => selectMemberFromTable(event, field.id)}
           onDoubleClick={() => beginEditField(field)}
           onContextMenu={(event) => onOpenContextMenu(event, { kind: "field", type, field })}
+          onDragOver={(event) => { if (!typeDirty && !loading) event.preventDefault(); }}
+          onDrop={(event) => { void dropField(event, field.id); }}
         >
+          <td className="field-row-tools" aria-label="字段选择与排序" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+            <input
+              type="checkbox"
+              aria-label={`选择字段 ${field.name}`}
+              checked={selectedFieldIds.includes(field.id)}
+              onChange={(event) => toggleField(field.id, "shiftKey" in event.nativeEvent && Boolean(event.nativeEvent.shiftKey))}
+            />
+            <button
+              type="button"
+              className="field-drag-handle"
+              aria-label={`拖动字段 ${field.name}`}
+              title={typeDirty ? "请先保存当前修改，再调整字段顺序" : "拖动调整字段顺序"}
+              draggable={!typeDirty && !loading}
+              disabled={typeDirty || loading}
+              onDragStart={(event) => {
+                event.stopPropagation();
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("application/x-protovault-field", field.id);
+              }}
+            >⋮⋮</button>
+          </td>
           {editing
             ? <>
                 <td><input className="table-input" aria-label="字段名称" value={draftFieldName} onChange={(event) => changeFieldDraft(field, draftFieldType, event.target.value, draftFieldInitializer)} onKeyDown={(event) => { if (event.key === "Escape") setEditingFieldId(null); }} autoFocus /></td>
@@ -3793,6 +4020,7 @@ function ProtocolEditor({
         </tr>;
       })}
       {addingField && <tr className="draft-row">
+        <td className="field-row-tools" />
         <td><input className="table-input" aria-label="新增字段名称" value={draftFieldName} onChange={(event) => setDraftFieldName(event.target.value)} autoFocus /></td>
         <td><FieldTypeInput compact label="新增字段类型" value={draftFieldType} options={fieldTypeOptions} onChange={setDraftFieldType} /></td>
         <td><input className="table-input mono" aria-label="新增字段初始值" value={draftFieldInitializer} onChange={(event) => setDraftFieldInitializer(event.target.value)} placeholder="可空" /></td>
@@ -6585,6 +6813,9 @@ function ContextMenu({
   onEditType,
   onEditField,
   onEditEnumValue,
+  onCopyField,
+  onPasteFields,
+  clipboardCount,
   onDeleteType,
   onDeleteField,
   onDeleteEnumValue
@@ -6600,10 +6831,15 @@ function ContextMenu({
   onEditType(type: WorkspaceTypeView): void;
   onEditField(type: WorkspaceTypeView, field: WorkspaceFieldView): void;
   onEditEnumValue(type: WorkspaceTypeView, value: WorkspaceEnumValueView): void;
+  onCopyField(type: WorkspaceTypeView, field: WorkspaceFieldView): void;
+  onPasteFields(type: WorkspaceTypeView): void;
+  clipboardCount: number;
   onDeleteType(type: WorkspaceTypeView): void;
   onDeleteField(type: WorkspaceTypeView, field: WorkspaceFieldView): void;
   onDeleteEnumValue(type: WorkspaceTypeView, value: WorkspaceEnumValueView): void;
 }): React.JSX.Element {
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = React.useState({ x: menu.x, y: menu.y });
   const items: Array<{ label: string; action(): void; disabled?: boolean }> = [];
   if (menu.target.kind === "workspace") {
     items.push({ label: "新建 Header", action: () => onCreateHeader() });
@@ -6625,6 +6861,7 @@ function ContextMenu({
     items.push(
       { label: type.kind === "struct" ? "编辑 Struct" : "编辑 Enum", action: () => onEditType(type) },
       { label: "添加字段", action: () => onAddField(type), disabled: type.kind !== "struct" },
+      { label: `粘贴字段 (${clipboardCount})`, action: () => onPasteFields(type), disabled: type.kind !== "struct" || clipboardCount === 0 },
       { label: "添加枚举项", action: () => onAddEnumValue(type), disabled: type.kind !== "enum" },
       { label: type.kind === "struct" ? "删除 Struct" : "删除 Enum", action: () => onDeleteType(type) }
     );
@@ -6633,6 +6870,8 @@ function ContextMenu({
     const { type, field } = menu.target;
     items.push(
       { label: "编辑字段", action: () => onEditField(type, field) },
+      { label: "复制字段", action: () => onCopyField(type, field) },
+      { label: `粘贴字段 (${clipboardCount})`, action: () => onPasteFields(type), disabled: clipboardCount === 0 },
       { label: "添加字段", action: () => onAddField(type) },
       { label: "删除字段", action: () => onDeleteField(type, field) }
     );
@@ -6646,7 +6885,18 @@ function ContextMenu({
     );
   }
 
-  return <div className="context-menu" role="menu" aria-label="上下文菜单" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
+  React.useLayoutEffect(() => {
+    const element = menuRef.current;
+    if (!element) return;
+    const margin = 8;
+    const bounds = element.getBoundingClientRect();
+    setPosition({
+      x: Math.max(margin, Math.min(menu.x, window.innerWidth - bounds.width - margin)),
+      y: Math.max(margin, Math.min(menu.y, window.innerHeight - bounds.height - margin))
+    });
+  }, [items.length, menu.target.kind, menu.x, menu.y]);
+
+  return <div ref={menuRef} className="context-menu" role="menu" aria-label="上下文菜单" style={{ left: position.x, top: position.y }} onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
     {items.map((item) => <button key={item.label} role="menuitem" disabled={item.disabled} onClick={() => { item.action(); onClose(); }}>{item.label}</button>)}
   </div>;
 }

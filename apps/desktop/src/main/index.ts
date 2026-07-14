@@ -35,9 +35,12 @@ import type {
   GitPathInput,
   GitSemanticDiffInput,
   GitWorkspaceInput,
+  PasteFieldsInput,
   RenameEnumInput,
   RenameHeaderInput,
   RenameStructInput,
+  ReorderFieldsInput,
+  ReorderStructsInput,
   UpdateNetworkLinkInput,
   UpdateNetworkFlowViewInput,
   UpdateNetworkNodeInput,
@@ -82,9 +85,12 @@ import {
   generateNetworkReport,
   generateProtocolDocument,
   lintWorkspace,
+  pasteFields,
   renameEnum,
   renameHeader,
   renameStruct,
+  reorderFields,
+  reorderStructs,
   updateNetworkLink,
   updateNetworkFlowView,
   updateNetworkNode,
@@ -354,6 +360,9 @@ app.whenReady().then(() => {
   ipcMain.handle("protocol:rename-enum", (event, input: RenameEnumInput) => runWorkspaceMutation(event.sender, input, renameEnum));
   ipcMain.handle("protocol:delete-enum", (event, input: DeleteEnumInput) => runWorkspaceMutation(event.sender, input, deleteEnum));
   ipcMain.handle("protocol:add-field", (event, input: AddFieldInput) => runWorkspaceMutation(event.sender, input, addField));
+  ipcMain.handle("protocol:paste-fields", (event, input: PasteFieldsInput) => runWorkspaceMutation(event.sender, input, pasteFields));
+  ipcMain.handle("protocol:reorder-fields", (event, input: ReorderFieldsInput) => runWorkspaceMutation(event.sender, input, reorderFields));
+  ipcMain.handle("protocol:reorder-structs", (event, input: ReorderStructsInput) => runWorkspaceMutation(event.sender, input, reorderStructs));
   ipcMain.handle("protocol:update-field", (event, input: UpdateFieldInput) => runWorkspaceMutation(event.sender, input, updateField));
   ipcMain.handle("protocol:delete-field", (event, input: DeleteFieldInput) => runWorkspaceMutation(event.sender, input, deleteField));
   ipcMain.handle("protocol:add-enum-value", (event, input: AddEnumValueInput) => runWorkspaceMutation(event.sender, input, addEnumValue));

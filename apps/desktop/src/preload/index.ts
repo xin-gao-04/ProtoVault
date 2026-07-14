@@ -37,9 +37,12 @@ import type {
   GitTagInfo,
   GitWorkspaceInput,
   GitWorkspaceStatus,
+  PasteFieldsInput,
   RenameEnumInput,
   RenameHeaderInput,
   RenameStructInput,
+  ReorderFieldsInput,
+  ReorderStructsInput,
   ProtocolBaselineSummary,
   SemanticDiffReport,
   UpdateNetworkLinkInput,
@@ -84,6 +87,9 @@ export interface ProtoVaultDesktopApi {
   renameEnum(input: RenameEnumInput): Promise<WorkspaceView>;
   deleteEnum(input: DeleteEnumInput): Promise<WorkspaceView>;
   addField(input: AddFieldInput): Promise<WorkspaceView>;
+  pasteFields(input: PasteFieldsInput): Promise<WorkspaceView>;
+  reorderFields(input: ReorderFieldsInput): Promise<WorkspaceView>;
+  reorderStructs(input: ReorderStructsInput): Promise<WorkspaceView>;
   updateField(input: UpdateFieldInput): Promise<WorkspaceView>;
   deleteField(input: DeleteFieldInput): Promise<WorkspaceView>;
   addEnumValue(input: AddEnumValueInput): Promise<WorkspaceView>;
@@ -156,6 +162,9 @@ contextBridge.exposeInMainWorld("protoVault", {
   renameEnum: (input) => ipcRenderer.invoke("protocol:rename-enum", input),
   deleteEnum: (input) => ipcRenderer.invoke("protocol:delete-enum", input),
   addField: (input) => ipcRenderer.invoke("protocol:add-field", input),
+  pasteFields: (input) => ipcRenderer.invoke("protocol:paste-fields", input),
+  reorderFields: (input) => ipcRenderer.invoke("protocol:reorder-fields", input),
+  reorderStructs: (input) => ipcRenderer.invoke("protocol:reorder-structs", input),
   updateField: (input) => ipcRenderer.invoke("protocol:update-field", input),
   deleteField: (input) => ipcRenderer.invoke("protocol:delete-field", input),
   addEnumValue: (input) => ipcRenderer.invoke("protocol:add-enum-value", input),

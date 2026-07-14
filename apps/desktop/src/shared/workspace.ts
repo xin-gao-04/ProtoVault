@@ -398,6 +398,31 @@ export interface AddFieldInput {
   initializer?: string;
 }
 
+export interface FieldTemplateInput {
+  fieldType: string;
+  fieldName: string;
+  initializer?: string;
+  note?: string;
+}
+
+export interface PasteFieldsInput {
+  workspaceRoot: string;
+  typeId: string;
+  fields: FieldTemplateInput[];
+}
+
+export interface ReorderFieldsInput {
+  workspaceRoot: string;
+  typeId: string;
+  orderedFieldIds: string[];
+}
+
+export interface ReorderStructsInput {
+  workspaceRoot: string;
+  headerPath: string;
+  orderedStructIds: string[];
+}
+
 export interface UpdateFieldInput {
   workspaceRoot: string;
   typeId: string;

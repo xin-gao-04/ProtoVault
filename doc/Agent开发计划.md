@@ -37,7 +37,7 @@
 | P3 Header 解析 | 复杂场景发布门完成 / 服务隔离待深化 | Clang AST 扫描、类型/字段/枚举、别名与匿名 typedef、嵌套声明、报错时部分 AST 恢复、最后有效 IR、明确的不支持语法诊断、持久依赖缓存、AbortSignal 取消 | 复杂解析矩阵与 24 Header 混合压力场景通过；同一 Header 局部损坏时健康声明仍更新，错误声明保留最后有效 IR；真实 `xsf-math` 79 Header 识别 235/235 类型；模板/继承/class/union/方法/位域不静默忽略；独立 C++ Parser Service 仍待收敛 |
 | P4 ABI 布局 | 已完成 MVP | size、offset、alignment、padding、pack、enum underlying type | 与编译器 `sizeof/offsetof` 基准一致 |
 | P5 工作台 UI | 基础纵切完成 | Obsidian 风格合并树、字段、源码、属性、问题面板、三栏拖拽和主题变量兼容 | 示例工作区浏览定位 E2E 已通过 |
-| P6 编辑与生成 | MVP 纵切完成 | 新建 Header、创建 struct/enum、字段/枚举项 CRUD、受控 Header 片段生成、写后重扫 | 基础写入、确定性片段生成和 E2E 通过；完整 IR→Header 生成器仍待深化 |
+| P6 编辑与生成 | MVP 纵切完成 | 新建 Header、创建 struct/enum、字段/枚举项 CRUD、字段 Shift 批量复制粘贴、字段与 Struct 拖拽排序、受控 Header 片段生成、写后重扫 | 基础写入、跨 Struct 复制、源码顺序调整、Clang 写前防护和 E2E 通过；完整 IR→Header 生成器仍待深化 |
 | P7 双向同步 | MVP 与持久恢复完成 / 可视合并待深化 | Header 内容 hash、保存前冲突保护、保存后重扫、外部修改提示、SQLite 最后有效 IR、草稿保留/舍弃选择 | 源码编辑不会静默覆盖外部修改；进程重启后损坏 Header 仍可恢复最后有效 IR；完整 Disk/Base/Draft 可视三方合并待实现 |
 | P8 元数据与文档 | MVP 纵切完成 | 元数据持久化、Header 注释同步、Markdown 文档生成 | 重扫不丢元数据；文档写入 `.protocol/reports/` |
 | P9 协议 Lint | MVP 纵切完成 | 规则引擎、严重等级、源码定位 | 指针/运行期类型、缺失语义、布局问题、枚举问题有测试 |

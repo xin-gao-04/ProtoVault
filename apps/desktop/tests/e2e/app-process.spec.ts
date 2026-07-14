@@ -85,6 +85,70 @@ test("app process hides native chrome, scans sample workspace, runs lint, rescan
   }
 });
 
+test("field clipboard supports batch cross-struct paste and drag reorder persists to the header", async () => {
+  const workspace = await createProcessWorkspace("protovault-e2e-copy-reorder-");
+  await writeFile(workspace.headerPath, `#pragma once
+#include <cstdint>
+namespace demo::process {
+/// @brief Source packet
+struct ProcessPacket {
+  std::uint32_t id = 7; // Stable ID
+  std::uint16_t flags; // Status flags
+  std::uint16_t sequence; // Sequence number
+};
+/// @brief Paste target
+struct TargetPacket {
+  float marker = 1.0F; // Target marker
+};
+}
+`, "utf8");
+  const application = await launchDesktop({
+    PROTOVAULT_DISABLE_RESTORE: "1",
+    PROTOVAULT_SAMPLE_WORKSPACE: workspace.root
+  });
+
+  try {
+    const page = await application.firstWindow();
+    await page.waitForLoadState("domcontentloaded");
+    await page.getByRole("button", { name: "加载示例项目" }).click();
+    await page.getByRole("button", { name: "demo::process::ProcessPacket", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "ProcessPacket", exact: true })).toBeVisible({ timeout: 20_000 });
+
+    await page.getByRole("checkbox", { name: "选择字段 id" }).check();
+    await page.getByRole("checkbox", { name: "选择字段 sequence" }).click({ modifiers: ["Shift"] });
+    await page.getByRole("button", { name: "复制字段 (3)" }).click();
+
+    await page.getByRole("button", { name: "demo::process::TargetPacket", exact: true }).click();
+    await page.getByRole("button", { name: "粘贴字段 (3)" }).click();
+    await expect(page.getByRole("checkbox", { name: "选择字段 id" })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("textbox", { name: "id 字段注释" })).toHaveValue("Stable ID");
+    await expect(page.getByRole("textbox", { name: "sequence 字段注释" })).toHaveValue("Sequence number");
+
+    await page.getByRole("button", { name: "拖动字段 id" }).dragTo(page.getByRole("button", { name: "拖动字段 marker" }));
+    await expect.poll(async () => {
+      const content = await readFile(workspace.headerPath, "utf8");
+      return content.indexOf("std::uint32_t id") < content.indexOf("float marker");
+    }, { timeout: 20_000 }).toBe(true);
+
+    await page.getByRole("button", { name: "拖动结构体 demo::process::TargetPacket" }).dragTo(
+      page.getByRole("button", { name: "拖动结构体 demo::process::ProcessPacket" })
+    );
+    await expect.poll(async () => {
+      const content = await readFile(workspace.headerPath, "utf8");
+      return content.indexOf("struct TargetPacket") < content.indexOf("struct ProcessPacket");
+    }, { timeout: 20_000 }).toBe(true);
+
+    const content = await readFile(workspace.headerPath, "utf8");
+    expect(content).toContain("std::uint32_t id = 7; // Stable ID");
+    expect(content).toContain("std::uint16_t flags; // Status flags");
+    expect(content).toContain("std::uint16_t sequence; // Sequence number");
+    expect(content.indexOf("/// @brief Paste target")).toBeLessThan(content.indexOf("struct TargetPacket"));
+  } finally {
+    await application.close();
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
 test("app process persists and restores the last workspace across restarts", async () => {
   const workspace = await createProcessWorkspace("protovault-e2e-restore-workspace-");
   const appDataRoot = await mkdtemp(resolve(tmpdir(), "protovault-e2e-appdata-"));
