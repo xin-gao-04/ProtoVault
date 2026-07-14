@@ -29,13 +29,14 @@ import type {
   WorkspaceView
 } from "../../shared/workspace";
 import { APP_THEMES, graphThemeForAppTheme, type AppThemeId, type GraphThemePreset } from "./themes";
+import { protocolGraphMotionPolicy, shouldSettleProtocolGraph } from "./graph-motion";
 import { ProblemsPanel } from "./components/ProblemsPanel";
 import "./styles.css";
 
 const AssistantView = React.lazy(() => import("./components/AssistantView"));
 
 type ProtocolTreeNode =
-  | { id: string; kind: "folder"; name: string; children: ProtocolTreeNode[] }
+  | { id: string; kind: "folder"; name: string; relativePath: string; children: ProtocolTreeNode[] }
   | { id: string; kind: "file"; name: string; file: WorkspaceFileView; children: ProtocolTreeNode[] }
   | { id: string; kind: "type"; name: string; type: WorkspaceTypeView; children: ProtocolTreeNode[] }
   | { id: string; kind: "field"; name: string; parent: WorkspaceTypeView; field?: WorkspaceFieldView; enumValue?: WorkspaceEnumValueView };
@@ -84,6 +85,7 @@ type ContextMenuState = {
   y: number;
   target:
     | { kind: "workspace" }
+    | { kind: "folder"; relativePath: string }
     | { kind: "file"; file: WorkspaceFileView }
     | { kind: "type"; type: WorkspaceTypeView }
     | { kind: "field"; type: WorkspaceTypeView; field: WorkspaceFieldView }
@@ -126,10 +128,25 @@ const SUPPORTED_BASE_FIELD_TYPES = [
   "std::uint32_t",
   "std::int64_t",
   "std::uint64_t",
+  "signed char",
+  "unsigned char",
+  "short",
+  "unsigned short",
+  "int",
+  "unsigned int",
+  "long",
+  "unsigned long",
+  "long long",
+  "unsigned long long",
   "float",
   "double",
+  "long double",
   "bool",
   "char",
+  "char8_t",
+  "char16_t",
+  "char32_t",
+  "wchar_t",
   "std::byte"
 ];
 const MAX_NAVIGATION_HISTORY = 80;
@@ -673,6 +690,41 @@ function App(): React.JSX.Element {
     if (selectedPath) setIncludePathDraft(selectedPath);
   }
 
+  async function convertWorkspaceHeaderEncoding(): Promise<void> {
+    if (!workspace) return;
+    if (dirtyTabIds.size > 0) {
+      setUiNotice("存在未保存改动，请先 Ctrl+S 保存后再转换文件编码");
+      return;
+    }
+    const candidates = workspace.files.filter((file) => file.encoding === "gb18030" || file.encoding === "utf8-bom");
+    if (candidates.length === 0) {
+      setUiNotice("当前工作区没有需要转换的 GBK/GB18030 或 UTF-8 BOM Header");
+      return;
+    }
+    if (!(await requestConfirm({
+      title: "批量转换 Header 编码",
+      message: `将 ${candidates.length} 个 Header 原子转换为 UTF-8（无 BOM）。`,
+      detail: "转换会修改源文件，但不改变文本内容；建议先确认 Git 工作区状态。外部并发修改的文件会自动跳过。",
+      confirmLabel: "转换并重新扫描"
+    }))) return;
+    setLoading(true);
+    setScanProgress({ phase: "read", message: "正在转换 Header 编码…", current: 0, total: candidates.length });
+    try {
+      const result = await window.protoVault.convertWorkspaceHeadersToUtf8({ workspaceRoot: workspace.rootPath });
+      applyWorkspaceResult(result.workspace, {
+        selectFileRelativePath: selectedFile?.relativePath,
+        selectTypeName: selectedFile ? undefined : selectedType?.name
+      });
+      setUiNotice(result.failed.length > 0
+        ? `已转换 ${result.convertedPaths.length} 个 Header，${result.failed.length} 个文件因安全检查被跳过`
+        : `已将 ${result.convertedPaths.length} 个 Header 转为 UTF-8 并完成重新扫描`);
+    } catch (error) {
+      setUiNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function discardExternalDraftAndRescan(): Promise<void> {
     const changedPath = externalChange?.changedPath;
     if (changedPath) {
@@ -765,10 +817,11 @@ function App(): React.JSX.Element {
     });
   }
 
-  function openStructuredAction(action: WorkspaceAction): void {
+  function openStructuredAction(action: WorkspaceAction, targetDirectory?: string): void {
     if (!workspace) return;
     if (action === "create-header") {
-      setHeaderRelativePath(`headers/new_protocol_${workspace.files.length + 1}.hpp`);
+      const directory = targetDirectory?.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "") || "headers";
+      setHeaderRelativePath(`${directory}/new_protocol_${workspace.files.length + 1}.hpp`);
     }
     if (action === "create-struct") {
       setStructName("NewProtocol");
@@ -1725,6 +1778,10 @@ function App(): React.JSX.Element {
   }
 
   async function saveActiveChanges(): Promise<boolean> {
+    if (loading) {
+      setUiNotice("当前操作尚未完成，请等待后再保存");
+      return false;
+    }
     if (selectedFile && sourceDrafts[selectedFile.path] !== undefined) {
       return saveHeaderContent(selectedFile, sourceDrafts[selectedFile.path]);
     }
@@ -2226,6 +2283,18 @@ function App(): React.JSX.Element {
               </div>
               <small className="include-path-hint">相对路径以当前工作区为基准；保存后会重新扫描并校验外部包含文件。</small>
             </section>}
+            {workspace && <section className="workspace-settings-section encoding-settings" aria-label="Header 文件编码">
+              <div className="workspace-settings-section-heading">
+                <strong>Header 文件编码</strong>
+                <small>GBK/GB18030 {workspace.files.filter((file) => file.encoding === "gb18030").length} · UTF-8 BOM {workspace.files.filter((file) => file.encoding === "utf8-bom").length} · 未识别 {workspace.files.filter((file) => file.encoding === "unknown").length}</small>
+              </div>
+              <p className="include-path-empty">非 UTF-8 Header 会按原编码显示；Clang 解析前需要显式转换，系统不会静默改写源文件。</p>
+              <button
+                className="inline-action"
+                disabled={loading || !workspace.files.some((file) => file.encoding === "gb18030" || file.encoding === "utf8-bom")}
+                onClick={() => void convertWorkspaceHeaderEncoding()}
+              >批量转为 UTF-8</button>
+            </section>}
           </div>}
         </div>
       </aside>
@@ -2411,7 +2480,7 @@ function App(): React.JSX.Element {
         {workspace && contextMenu && <ContextMenu
           menu={contextMenu}
           onClose={() => setContextMenu(null)}
-          onCreateHeader={() => runContextAction(() => openStructuredAction("create-header"))}
+          onCreateHeader={(relativeDirectory) => runContextAction(() => openStructuredAction("create-header", relativeDirectory))}
           onCreateStruct={(file) => runContextAction(() => {
             openFileTab(file);
             setStructName("NewProtocol");
@@ -2536,7 +2605,7 @@ function ensureFolder(root: ProtocolTreeNode[], segments: string[]): ProtocolTre
     const id = `folder:${segments.slice(0, index + 1).join("/")}`;
     let folder = cursor.find((node): node is Extract<ProtocolTreeNode, { kind: "folder" }> => node.id === id && node.kind === "folder");
     if (!folder) {
-      folder = { id, kind: "folder", name: segment, children: [] };
+      folder = { id, kind: "folder", name: segment, relativePath: segments.slice(0, index + 1).join("/"), children: [] };
       cursor.push(folder);
     }
     cursor = folder.children;
@@ -3027,7 +3096,7 @@ function TreeNodes({
       if (node.kind === "folder") {
         const expanded = expandedNodeIds.has(node.id);
         return <div className="tree-branch" key={node.id}>
-          <div className="tree-row folder" data-tree-node-id={node.id}>
+          <div className="tree-row folder" data-tree-node-id={node.id} onContextMenu={(event) => onOpenContextMenu(event, { kind: "folder", relativePath: node.relativePath })}>
             <button className="disclosure" aria-label={`${expanded ? "折叠" : "展开"}目录 ${node.name}`} aria-expanded={expanded} onClick={() => onToggleNode(node.id)}>{expanded ? "▾" : "▸"}</button>
             <button className="node-label folder-label" aria-label={`目录 ${node.name}`} onClick={() => onToggleNode(node.id)}><span className="icon folder-icon">■</span><span>{node.name}</span></button>
           </div>
@@ -3039,7 +3108,7 @@ function TreeNodes({
         return <div className="tree-branch" key={node.id}>
           <div className={node.file.path === selectedFilePath ? "tree-row active" : "tree-row"} data-tree-node-id={node.id} onContextMenu={(event) => onOpenContextMenu(event, { kind: "file", file: node.file })}>
             <button className="disclosure" aria-label={`${expanded ? "折叠" : "展开"} Header ${node.file.relativePath}`} aria-expanded={expanded} onClick={() => onToggleNode(node.id)}>{expanded ? "▾" : "▸"}</button>
-            <button className="node-label" aria-label={`打开 Header ${node.file.relativePath}`} onClick={() => onSelectFile(node.file)} onDoubleClick={() => onPinFile(node.file)}><span className="icon file-icon">H</span><span>{node.name}</span></button>
+            <button className="node-label" aria-label={`打开 Header ${node.file.relativePath}`} onClick={() => onSelectFile(node.file)} onDoubleClick={() => onPinFile(node.file)}><span className="icon file-icon">H</span><span>{node.name}</span>{node.file.encoding !== "utf8" && <small>{headerEncodingLabel(node.file.encoding)}</small>}</button>
           </div>
           {expanded && <TreeNodes nodes={node.children} selectedFilePath={selectedFilePath} selectedTypeId={selectedTypeId} selectedMemberId={selectedMemberId} expandedNodeIds={expandedNodeIds} onToggleNode={onToggleNode} onSelectFile={onSelectFile} onPinFile={onPinFile} onSelectType={onSelectType} onPinType={onPinType} onSelectMember={onSelectMember} onPinMember={onPinMember} onOpenContextMenu={onOpenContextMenu} level={level + 1} />}
         </div>;
@@ -3151,7 +3220,7 @@ function StructuredActionPanel({
   onEnumValueNameChange(value: string): void;
   onEnumValueNumberChange(value: string): void;
   onCancel(): void;
-  onCreateHeader(): void;
+  onCreateHeader(relativeDirectory?: string): void;
   onCreateStruct(): void;
   onCreateEnum(): void;
   onRenameHeader(): void;
@@ -5518,12 +5587,18 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
     targetPanX: number;
     targetPanY: number;
     targetZoom: number;
+    settled: boolean;
+    needsRender: boolean;
+    simulationFrames: number;
+    stableFrames: number;
   } | null>(null);
+  const graphFrameRequestRef = React.useRef<() => void>(() => undefined);
   const [hoveredLabel, setHoveredLabel] = React.useState<string | null>(null);
   const [graphSearchQuery, setGraphSearchQuery] = React.useState("");
   const [selectedGraphNodeId, setSelectedGraphNodeId] = React.useState<string | null>(null);
   const graphTheme = graphThemeForAppTheme(appThemeId);
   const graph = React.useMemo(() => buildProtocolGraph(workspace), [workspace]);
+  const motionPolicy = React.useMemo(() => protocolGraphMotionPolicy(graph.nodes.length), [graph.nodes.length]);
   const focusedNodeId = selectedGraphNodeId ?? (selectedTypeId ? `type:${selectedTypeId}` : selectedFilePath ? `file:${selectedFilePath}` : null);
   const relationDepth = React.useMemo(() => buildGraphRelationDepth(graph.edges, focusedNodeId), [graph.edges, focusedNodeId]);
   const normalizedGraphSearch = graphSearchQuery.trim().toLowerCase();
@@ -5547,6 +5622,9 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
       searchMatches: graphSearchMatches,
       theme: graphTheme
     };
+    const sim = simulationRef.current;
+    if (sim) sim.needsRender = true;
+    graphFrameRequestRef.current();
   }, [focusedNodeId, graphSearchMatches, graphTheme, normalizedGraphSearch, relationDepth, selectedFilePath, selectedTypeId]);
 
   React.useEffect(() => {
@@ -5568,42 +5646,96 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
       const target = byId.get(edge.to);
       return source && target ? [{ ...edge, source, target }] : [];
     });
-    simulationRef.current = { nodes, edges, hovered: null, draggingNode: null, panning: false, lastX: 0, lastY: 0, moved: false, panX: 0, panY: 0, zoom: 1, targetPanX: 0, targetPanY: 0, targetZoom: 1 };
+    simulationRef.current = {
+      nodes,
+      edges,
+      hovered: null,
+      draggingNode: null,
+      panning: false,
+      lastX: 0,
+      lastY: 0,
+      moved: false,
+      panX: 0,
+      panY: 0,
+      zoom: 1,
+      targetPanX: 0,
+      targetPanY: 0,
+      targetZoom: 1,
+      settled: false,
+      needsRender: true,
+      simulationFrames: 0,
+      stableFrames: 0
+    };
     let animationId = 0;
     let lastTime = performance.now();
+    let disposed = false;
+
+    function requestFrame(): void {
+      if (disposed || animationId !== 0) return;
+      animationId = requestAnimationFrame(frame);
+    }
 
     function frame(now: number): void {
+      animationId = 0;
       const sim = simulationRef.current;
       if (!sim || !canvas) return;
       const delta = Math.min(32, now - lastTime);
       lastTime = now;
-      resizeCanvas(canvas);
+      const resized = resizeCanvas(canvas);
+      if (resized) sim.needsRender = true;
       const smoothing = 1 - Math.pow(0.001, delta / 180);
       sim.zoom += (sim.targetZoom - sim.zoom) * smoothing;
       sim.panX += (sim.targetPanX - sim.panX) * smoothing;
       sim.panY += (sim.targetPanY - sim.panY) * smoothing;
-      tickGraph(sim.nodes, sim.edges, delta / 16.67);
+      const cameraMoving = Math.abs(sim.targetZoom - sim.zoom) > 0.0005
+        || Math.abs(sim.targetPanX - sim.panX) > 0.05
+        || Math.abs(sim.targetPanY - sim.panY) > 0.05;
+      if (!sim.settled) {
+        const velocity = tickGraph(sim.nodes, sim.edges, delta / 16.67);
+        sim.simulationFrames += 1;
+        sim.stableFrames = velocity <= motionPolicy.settleVelocity ? sim.stableFrames + 1 : 0;
+        if (shouldSettleProtocolGraph(motionPolicy, sim.simulationFrames, sim.stableFrames)) {
+          sim.settled = true;
+          for (const node of sim.nodes) node.vx = node.vy = node.vz = 0;
+        }
+      }
       const renderOptions = renderOptionsRef.current;
-      drawGraph(canvas, sim.nodes, sim.edges, {
-        panX: sim.panX,
-        panY: sim.panY,
-        zoom: sim.zoom,
-        selectedTypeId: renderOptions.selectedTypeId,
-        selectedFilePath: renderOptions.selectedFilePath,
-        focusNodeId: renderOptions.focusNodeId,
-        relationDepth: renderOptions.relationDepth,
-        searchQuery: renderOptions.searchQuery,
-        searchMatches: renderOptions.searchMatches,
-        theme: renderOptions.theme,
-        hoveredId: sim.hovered?.id ?? null,
-        time: now
-      });
-      animationId = requestAnimationFrame(frame);
+      if (sim.needsRender || !sim.settled || motionPolicy.continuousProjection || cameraMoving || sim.draggingNode || sim.panning) {
+        drawGraph(canvas, sim.nodes, sim.edges, {
+          panX: sim.panX,
+          panY: sim.panY,
+          zoom: sim.zoom,
+          selectedTypeId: renderOptions.selectedTypeId,
+          selectedFilePath: renderOptions.selectedFilePath,
+          focusNodeId: renderOptions.focusNodeId,
+          relationDepth: renderOptions.relationDepth,
+          searchQuery: renderOptions.searchQuery,
+          searchMatches: renderOptions.searchMatches,
+          theme: renderOptions.theme,
+          hoveredId: sim.hovered?.id ?? null,
+          time: motionPolicy.continuousProjection ? now : 0,
+          motionEnabled: motionPolicy.continuousProjection
+        });
+        sim.needsRender = false;
+      }
+      if (motionPolicy.continuousProjection || !sim.settled || cameraMoving || sim.draggingNode || sim.panning) requestFrame();
     }
 
-    animationId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(animationId);
-  }, [graph]);
+    graphFrameRequestRef.current = requestFrame;
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      const sim = simulationRef.current;
+      if (sim) sim.needsRender = true;
+      requestFrame();
+    });
+    resizeObserver?.observe(canvas);
+    requestFrame();
+    return () => {
+      disposed = true;
+      graphFrameRequestRef.current = () => undefined;
+      resizeObserver?.disconnect();
+      if (animationId !== 0) cancelAnimationFrame(animationId);
+    };
+  }, [graph, motionPolicy]);
 
   function hitTest(clientX: number, clientY: number): GraphSimNode | null {
     const canvas = canvasRef.current;
@@ -5622,7 +5754,11 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
 
   function setHover(node: GraphSimNode | null): void {
     const sim = simulationRef.current;
-    if (sim) sim.hovered = node;
+    if (sim) {
+      sim.hovered = node;
+      sim.needsRender = true;
+      graphFrameRequestRef.current();
+    }
     const next = node ? `${graphNodeKindLabel(node)} · ${node.label}` : null;
     setHoveredLabel((current) => current === next ? current : next);
   }
@@ -5651,6 +5787,8 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
     sim.moved = false;
     if (node) setHover(node);
     canvas.setPointerCapture(event.pointerId);
+    sim.needsRender = true;
+    graphFrameRequestRef.current();
   }
 
   function selectNode(node: ProtocolGraphNode): void {
@@ -5685,17 +5823,27 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
     }
     sim.lastX = event.clientX;
     sim.lastY = event.clientY;
+    sim.needsRender = true;
+    graphFrameRequestRef.current();
   }
 
   function handlePointerUp(event: React.PointerEvent<HTMLCanvasElement>): void {
     const canvas = canvasRef.current;
     const sim = simulationRef.current;
     if (!canvas || !sim) return;
-    const node = sim.draggingNode ?? (!sim.moved ? hitTest(event.clientX, event.clientY) : null);
+    const draggedNode = sim.draggingNode;
+    const node = draggedNode ?? (!sim.moved ? hitTest(event.clientX, event.clientY) : null);
     sim.draggingNode = null;
     sim.panning = false;
     canvas.releasePointerCapture(event.pointerId);
     if (node && !sim.moved) selectNode(node);
+    if (draggedNode && sim.moved) {
+      sim.settled = false;
+      sim.simulationFrames = 0;
+      sim.stableFrames = 0;
+    }
+    sim.needsRender = true;
+    graphFrameRequestRef.current();
   }
 
   function handleDoubleClick(event: React.MouseEvent<HTMLCanvasElement>): void {
@@ -5718,6 +5866,8 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
     sim.targetZoom = nextZoom;
     sim.targetPanX = pointerX - beforeX * nextZoom;
     sim.targetPanY = pointerY - beforeY * nextZoom;
+    sim.needsRender = true;
+    graphFrameRequestRef.current();
   }
 
   return <section className={`graph-view graph-theme-${appThemeId}`} aria-label="协议关系图谱">
@@ -5725,7 +5875,7 @@ function ProtocolGraphView({ workspace, selectedTypeId, selectedFilePath, appThe
       <div>
         <p className="eyebrow">GRAPH VIEW</p>
         <h2>协议关系图谱</h2>
-        <p>专注展示 Header、Struct、Enum 的包含与字段引用关系；数据链路传导请在“网络地图 / 数据流画布”中查看。</p>
+        <p>专注展示 Header、Struct、Enum 的包含与字段引用关系；{motionPolicy.continuousProjection ? "当前启用轻量 3D 动效。" : `当前 ${graph.nodes.length} 个节点，布局稳定后自动进入静态模式。`}</p>
       </div>
       <div className="graph-title-actions">
         <input
@@ -5982,7 +6132,7 @@ function radialPoint(index: number, total: number, radius: number, centerX: numb
   };
 }
 
-function resizeCanvas(canvas: HTMLCanvasElement): void {
+function resizeCanvas(canvas: HTMLCanvasElement): boolean {
   const rect = canvas.getBoundingClientRect();
   const ratio = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
   const width = Math.max(1, Math.floor(rect.width * ratio));
@@ -5990,10 +6140,12 @@ function resizeCanvas(canvas: HTMLCanvasElement): void {
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
+    return true;
   }
+  return false;
 }
 
-function tickGraph(nodes: GraphSimNode[], edges: GraphSimEdge[], intensity: number): void {
+function tickGraph(nodes: GraphSimNode[], edges: GraphSimEdge[], intensity: number): number {
   const repulsion = 4200;
   for (const node of nodes) {
     node.vx += -node.x * 0.0012 * intensity;
@@ -6038,14 +6190,24 @@ function tickGraph(nodes: GraphSimNode[], edges: GraphSimEdge[], intensity: numb
     target.vy -= fy;
     target.vz -= fz;
   }
+  let velocityTotal = 0;
   for (const node of nodes) {
     node.vx *= 0.88;
     node.vy *= 0.88;
     node.vz *= 0.9;
+    const velocity = Math.hypot(node.vx, node.vy, node.vz);
+    if (velocity > 18) {
+      const scale = 18 / velocity;
+      node.vx *= scale;
+      node.vy *= scale;
+      node.vz *= scale;
+    }
     node.x += node.vx * intensity;
     node.y += node.vy * intensity;
     node.z = clamp(node.z + node.vz * intensity, -240, 240);
+    velocityTotal += Math.hypot(node.vx, node.vy, node.vz);
   }
+  return nodes.length > 0 ? velocityTotal / nodes.length : 0;
 }
 
 function drawGraph(canvas: HTMLCanvasElement, nodes: GraphSimNode[], edges: GraphSimEdge[], options: {
@@ -6061,6 +6223,7 @@ function drawGraph(canvas: HTMLCanvasElement, nodes: GraphSimNode[], edges: Grap
   theme: GraphThemePreset;
   hoveredId: string | null;
   time: number;
+  motionEnabled: boolean;
 }): void {
   const context = canvas.getContext("2d");
   if (!context) return;
@@ -6080,7 +6243,7 @@ function drawGraph(canvas: HTMLCanvasElement, nodes: GraphSimNode[], edges: Grap
   context.lineJoin = "round";
 
   const projected = nodes
-    .map((node) => ({ node, ...projectNode(node, width, height, options.panX, options.panY, options.zoom, options.time) }))
+    .map((node) => ({ node, ...projectNode(node, width, height, options.panX, options.panY, options.zoom, options.time, options.motionEnabled) }))
     .sort((a, b) => a.depth - b.depth);
   for (const item of projected) {
     item.node.screenX = item.x;
@@ -6254,14 +6417,14 @@ function drawGraphBackdrop(context: CanvasRenderingContext2D, width: number, hei
   context.restore();
 }
 
-function projectNode(node: GraphSimNode, width: number, height: number, panX: number, panY: number, zoom: number, time: number): {
+function projectNode(node: GraphSimNode, width: number, height: number, panX: number, panY: number, zoom: number, time: number, motionEnabled: boolean): {
   x: number;
   y: number;
   radius: number;
   scale: number;
   depth: number;
 } {
-  const wave = Math.sin(time / 1300 + node.x * 0.006 + node.y * 0.004) * 12;
+  const wave = motionEnabled ? Math.sin(time / 1300 + node.x * 0.006 + node.y * 0.004) * 12 : 0;
   const scale = perspectiveScale(node.z + wave);
   return {
     x: width / 2 + node.x * scale * zoom + panX,
@@ -6286,6 +6449,13 @@ function relativeDisplayPath(root: string, file: string): string {
   return normalizedFile.startsWith(`${normalizedRoot}/`) ? normalizedFile.slice(normalizedRoot.length + 1) : normalizedFile;
 }
 
+function headerEncodingLabel(encoding: WorkspaceFileView["encoding"]): string {
+  if (encoding === "utf8") return "UTF-8";
+  if (encoding === "utf8-bom") return "UTF-8 BOM";
+  if (encoding === "gb18030") return "GBK/GB18030";
+  return "编码未识别";
+}
+
 function normalizePath(path: string): string {
   return path.replaceAll("\\", "/");
 }
@@ -6301,14 +6471,15 @@ function SourceViewer({ file, content, diagnostics, loading, onContentChange, on
   onOpenContextMenu(event: React.MouseEvent, target: ContextMenuState["target"]): void;
 }): React.JSX.Element {
   const dirty = content !== file.content;
+  const encodingLocked = file.encoding !== "utf8";
 
   async function save(): Promise<void> {
     await onSaveContent(file, content);
   }
 
   return <div className="source-viewer" onContextMenu={(event) => onOpenContextMenu(event, { kind: "file", file })}>
-    <div className="editor-title"><div><p className="eyebrow">Header Source</p><h2>{file.relativePath.split("/").at(-1)}</h2><p>{file.includes.length} 个 include 依赖 · {diagnostics.length} 个源码问题</p></div><div className="editor-actions"><span className={dirty ? "status dirty" : diagnostics.length > 0 ? "status error" : "status"}>{dirty ? "源码未保存" : diagnostics.length > 0 ? "源码需修复" : "源码已同步"}</span><button className="inline-action" disabled={loading || !dirty} onClick={() => void save()}>保存源码</button><button className="inline-action" onClick={onEditHeader}>Header 操作</button></div></div>
-    <CppSourceEditor value={content} diagnostics={diagnostics} onChange={onContentChange} />
+    <div className="editor-title"><div><p className="eyebrow">Header Source</p><h2>{file.relativePath.split("/").at(-1)}</h2><p>{file.includes.length} 个 include 依赖 · {diagnostics.length} 个源码问题 · {headerEncodingLabel(file.encoding)}</p></div><div className="editor-actions"><span className={encodingLocked ? "status error" : dirty ? "status dirty" : diagnostics.length > 0 ? "status error" : "status"}>{encodingLocked ? "需先转换编码" : dirty ? "源码未保存" : diagnostics.length > 0 ? "源码需修复" : "源码已同步"}</span><button className="inline-action" disabled={loading || encodingLocked || !dirty} onClick={() => void save()}>保存源码</button><button className="inline-action" onClick={onEditHeader}>Header 操作</button></div></div>
+    <CppSourceEditor value={content} diagnostics={diagnostics} readOnly={encodingLocked} onChange={onContentChange} />
     {diagnostics.length > 0 && <div className="source-diagnostics" role="region" aria-label="源码诊断">
       {diagnostics.map((diagnostic, index) => <button key={index} type="button">
         <strong>{diagnostic.severity.toUpperCase()}</strong>
@@ -6319,9 +6490,10 @@ function SourceViewer({ file, content, diagnostics, loading, onContentChange, on
   </div>;
 }
 
-function CppSourceEditor({ value, diagnostics, onChange }: {
+function CppSourceEditor({ value, diagnostics, readOnly = false, onChange }: {
   value: string;
   diagnostics: WorkspaceView["diagnostics"];
+  readOnly?: boolean;
   onChange(value: string): void;
 }): React.JSX.Element {
   const highlightRef = React.useRef<HTMLPreElement>(null);
@@ -6340,6 +6512,8 @@ function CppSourceEditor({ value, diagnostics, onChange }: {
       className="source-editor source-editor-input"
       aria-label="Header 源码"
       value={value}
+      readOnly={readOnly}
+      title={readOnly ? "请先在工作区设置中将 Header 批量转换为 UTF-8" : undefined}
       spellCheck={false}
       onScroll={syncScroll}
       onChange={(event) => onChange(event.target.value)}
@@ -6417,7 +6591,7 @@ function ContextMenu({
 }: {
   menu: ContextMenuState;
   onClose(): void;
-  onCreateHeader(): void;
+  onCreateHeader(relativeDirectory?: string): void;
   onCreateStruct(file: WorkspaceFileView): void;
   onCreateEnum(file: WorkspaceFileView): void;
   onAddField(type: WorkspaceTypeView): void;
@@ -6432,7 +6606,11 @@ function ContextMenu({
 }): React.JSX.Element {
   const items: Array<{ label: string; action(): void; disabled?: boolean }> = [];
   if (menu.target.kind === "workspace") {
-    items.push({ label: "新建 Header", action: onCreateHeader });
+    items.push({ label: "新建 Header", action: () => onCreateHeader() });
+  }
+  if (menu.target.kind === "folder") {
+    const { relativePath } = menu.target;
+    items.push({ label: "在此目录新建 Header", action: () => onCreateHeader(relativePath) });
   }
   if (menu.target.kind === "file") {
     const { file } = menu.target;

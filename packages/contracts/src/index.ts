@@ -354,7 +354,8 @@ export const workspaceFileViewSchema = z.object({
   relativePath: z.string().min(1),
   includes: z.array(z.string()),
   content: z.string(),
-  contentHash: z.string().min(1)
+  contentHash: z.string().min(1),
+  encoding: z.enum(["utf8", "utf8-bom", "gb18030", "unknown"])
 });
 
 export const workspaceDirectoryViewSchema = z.object({

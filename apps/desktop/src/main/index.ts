@@ -9,6 +9,7 @@ import type {
   AddFieldInput,
   AddEnumValueInput,
   CreateBaselineTagInput,
+  ConvertWorkspaceHeadersToUtf8Input,
   CreateEnumInput,
   CreateHeaderInput,
   CreateNetworkLinkInput,
@@ -58,6 +59,7 @@ import {
   addField,
   checkoutGitBranch,
   commitGitWorkspace,
+  convertWorkspaceHeadersToUtf8,
   createNetworkLink,
   createNetworkFlowView,
   createNetworkNode,
@@ -316,6 +318,14 @@ app.whenReady().then(() => {
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
   });
   ipcMain.handle("workspace:update-include-paths", (event, input: UpdateWorkspaceIncludePathsInput) => runWorkspaceMutation(event.sender, input, updateWorkspaceIncludePaths));
+  ipcMain.handle("workspace:convert-headers-utf8", async (event, input: ConvertWorkspaceHeadersToUtf8Input) => {
+    activeWorkspaceScans.get(event.sender.id)?.abort();
+    suppressWorkspaceWatcher(input.workspaceRoot);
+    const result = await convertWorkspaceHeadersToUtf8(input);
+    suppressWorkspaceWatcher(result.workspace.rootPath);
+    rememberWorkspaceState(result.workspace, event.sender);
+    return result;
+  });
   ipcMain.handle("workspace:open-file-location", async (_event, input: { workspaceRoot: string; filePath: string }) => {
     const target = assertPathInsideWorkspace(input.workspaceRoot, input.filePath);
     await shell.showItemInFolder(target);

@@ -143,7 +143,7 @@ namespace demo::process { struct ProcessPacket { external::ExternalType value; }
     await expect(page.getByRole("heading", { name: "ProtoVault" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "加载示例项目" }).click();
     await expect(page.getByRole("button", { name: "工作区设置" })).toBeEnabled({ timeout: 20_000 });
-    await page.getByRole("button", { name: "工作区设置" }).click();
+    await page.getByRole("button", { name: "工作区设置", exact: true }).click();
 
     const settings = page.getByRole("dialog", { name: "工作区设置" });
     const includePathInput = settings.getByRole("textbox", { name: "补充依赖路径" });
@@ -175,5 +175,96 @@ namespace demo::process { struct ProcessPacket { external::ExternalType value; }
     await application.close();
     await rm(workspace.root, { recursive: true, force: true });
     await rm(dependencyRoot, { recursive: true, force: true });
+  }
+});
+
+test("folder context creation keeps the selected directory", async () => {
+  const workspace = await createProcessWorkspace("protovault-e2e-folder-create-");
+  const application = await launchDesktop({
+    PROTOVAULT_DISABLE_RESTORE: "1",
+    PROTOVAULT_SAMPLE_WORKSPACE: workspace.root
+  });
+  try {
+    const page = await application.firstWindow();
+    await page.waitForLoadState("domcontentloaded");
+    await page.getByRole("button", { name: "加载示例项目" }).click();
+    const folder = page.getByRole("button", { name: "目录 empty-folder", exact: true });
+    await expect(folder).toBeVisible({ timeout: 20_000 });
+    await folder.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "在此目录新建 Header" }).click();
+    const pathInput = page.getByRole("textbox", { name: "Header 相对路径" });
+    await expect(pathInput).toHaveValue(/empty-folder\/new_protocol_\d+\.hpp/);
+    await pathInput.fill("empty-folder/nested/generated.hpp");
+    await page.getByRole("button", { name: "创建 Header" }).click();
+    await expect(page.getByRole("button", { name: "打开 Header empty-folder/nested/generated.hpp" })).toBeVisible({ timeout: 20_000 });
+    expect(await readFile(resolve(workspace.root, "empty-folder", "nested", "generated.hpp"), "utf8"))
+      .toContain("#ifndef PROTOVAULT_EMPTY_FOLDER_NESTED_GENERATED_HPP");
+  } finally {
+    await application.close();
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test("workspace encoding tool converts GBK comments before Clang parsing", async () => {
+  const workspace = await createProcessWorkspace("protovault-e2e-gbk-convert-");
+  const gbkContent = Buffer.concat([
+    Buffer.from("#pragma once\nnamespace demo::process {\n/// ", "ascii"),
+    Buffer.from("d6d0cec4d0add2e9", "hex"),
+    Buffer.from("\nstruct ProcessPacket { unsigned short code; };\n}\n", "ascii")
+  ]);
+  await writeFile(workspace.headerPath, gbkContent);
+  const application = await launchDesktop({
+    PROTOVAULT_DISABLE_RESTORE: "1",
+    PROTOVAULT_SAMPLE_WORKSPACE: workspace.root
+  });
+  try {
+    const page = await application.firstWindow();
+    await page.waitForLoadState("domcontentloaded");
+    await page.getByRole("button", { name: "加载示例项目" }).click();
+    await page.getByRole("button", { name: "打开 Header headers/process/process_packet.hpp" }).dblclick();
+    await expect(page.getByLabel("Header 源码")).toHaveAttribute("readonly", "");
+    await expect(page.getByText("需先转换编码")).toBeVisible();
+    await page.getByRole("button", { name: "工作区设置", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "工作区设置" });
+    await expect(settings.getByRole("region", { name: "Header 文件编码" })).toContainText("GBK/GB18030 1");
+    await settings.getByRole("button", { name: "批量转为 UTF-8" }).click();
+    await page.getByRole("dialog", { name: "批量转换 Header 编码" }).getByRole("button", { name: "转换并重新扫描" }).click();
+    await expect(page.getByRole("button", { name: "demo::process::ProcessPacket", exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByLabel("Header 源码")).not.toHaveAttribute("readonly", "");
+    const disk = await readFile(workspace.headerPath);
+    expect(new TextDecoder("utf-8", { fatal: true }).decode(disk)).toContain("中文协议");
+  } finally {
+    await application.close();
+    await rm(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test("source editor Ctrl+S persists the active Header without losing its directory", async () => {
+  const workspace = await createProcessWorkspace("protovault-e2e-source-save-");
+  const application = await launchDesktop({
+    PROTOVAULT_DISABLE_RESTORE: "1",
+    PROTOVAULT_SAMPLE_WORKSPACE: workspace.root
+  });
+  try {
+    const page = await application.firstWindow();
+    await page.waitForLoadState("domcontentloaded");
+    await page.getByRole("button", { name: "加载示例项目" }).click();
+    const header = page.getByRole("button", { name: "打开 Header headers/process/process_packet.hpp" });
+    await expect(header).toBeVisible({ timeout: 20_000 });
+    await header.dblclick();
+
+    const editor = page.getByLabel("Header 源码");
+    const original = await editor.inputValue();
+    await editor.fill(original.replace("std::uint16_t sequence;", "std::uint16_t sequence; // saved from source editor"));
+    await expect(page.getByText("源码未保存")).toBeVisible();
+    await page.keyboard.press("Control+S");
+
+    await expect.poll(async () => readFile(workspace.headerPath, "utf8"), { timeout: 20_000 })
+      .toContain("sequence; // saved from source editor");
+    await expect(page.getByText("源码已同步")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "保存源码" })).toBeDisabled();
+  } finally {
+    await application.close();
+    await rm(workspace.root, { recursive: true, force: true });
   }
 });

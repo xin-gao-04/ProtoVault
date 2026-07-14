@@ -68,7 +68,8 @@ describe("workspace contract", () => {
         relativePath: "radar-workspace/headers/common/geometry.hpp",
         includes: ["cstdint"],
         content: "#pragma once\n",
-        contentHash: "sha256"
+        contentHash: "sha256",
+        encoding: "utf8"
       }],
       types: [{
         id: "type:vec3",

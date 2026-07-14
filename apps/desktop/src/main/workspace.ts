@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createWriteStream, promises as fs } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
+import { promisify, TextDecoder } from "node:util";
 import { workspaceViewSchema } from "@protovault/contracts";
 import {
   nextEnumValue,
@@ -18,6 +18,7 @@ import type {
   AddFieldInput,
   AddEnumValueInput,
   CreateBaselineTagInput,
+  ConvertWorkspaceHeadersToUtf8Input,
   CreateEnumInput,
   CreateHeaderInput,
   CreateNetworkFlowViewInput,
@@ -73,9 +74,11 @@ import type {
   UpdateWorkspaceIncludePathsInput,
   WorkspaceDirectoryView,
   WorkspaceDiagnostic,
+  WorkspaceEncodingConversionResult,
   WorkspaceEnumValueView,
   WorkspaceFieldLayoutView,
   WorkspaceFileView,
+  WorkspaceHeaderEncoding,
   WorkspaceLintIssue,
   WorkspaceLintReport,
   WorkspaceMemoryLayoutView,
@@ -99,7 +102,7 @@ const CLANG_COMPAT_DIR = "clang-compat";
 let cachedClangPath: string | undefined;
 let cachedGitPath: string | undefined;
 const HEADER_PARSE_CACHE_LIMIT = 4096;
-const HEADER_PARSER_CACHE_VERSION = "6";
+const HEADER_PARSER_CACHE_VERSION = "7";
 const GIT_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 const headerParseCache = new Map<string, { fingerprint: string; types: WorkspaceTypeView[]; diagnostics: WorkspaceDiagnostic[] }>();
 const gitRepositoryContextCache = new Map<string, Promise<GitRepositoryContext | null>>();
@@ -159,24 +162,45 @@ const BASE_TYPE_SIZE: Record<string, { size: number; alignment: number }> = {
   uint64_t: { size: 8, alignment: 8 },
   float: { size: 4, alignment: 4 },
   double: { size: 8, alignment: 8 },
+  "long double": { size: 8, alignment: 8 },
   bool: { size: 1, alignment: 1 },
   char: { size: 1, alignment: 1 },
+  "signed char": { size: 1, alignment: 1 },
+  "unsigned char": { size: 1, alignment: 1 },
+  char8_t: { size: 1, alignment: 1 },
+  char16_t: { size: 2, alignment: 2 },
+  char32_t: { size: 4, alignment: 4 },
+  wchar_t: { size: 2, alignment: 2 },
+  short: { size: 2, alignment: 2 },
+  "short int": { size: 2, alignment: 2 },
+  "signed short": { size: 2, alignment: 2 },
+  "signed short int": { size: 2, alignment: 2 },
+  "unsigned short": { size: 2, alignment: 2 },
+  "unsigned short int": { size: 2, alignment: 2 },
+  int: { size: 4, alignment: 4 },
+  signed: { size: 4, alignment: 4 },
+  "signed int": { size: 4, alignment: 4 },
+  unsigned: { size: 4, alignment: 4 },
+  "unsigned int": { size: 4, alignment: 4 },
+  long: { size: 4, alignment: 4 },
+  "long int": { size: 4, alignment: 4 },
+  "signed long": { size: 4, alignment: 4 },
+  "signed long int": { size: 4, alignment: 4 },
+  "unsigned long": { size: 4, alignment: 4 },
+  "unsigned long int": { size: 4, alignment: 4 },
+  "long long": { size: 8, alignment: 8 },
+  "long long int": { size: 8, alignment: 8 },
+  "signed long long": { size: 8, alignment: 8 },
+  "signed long long int": { size: 8, alignment: 8 },
+  "unsigned long long": { size: 8, alignment: 8 },
+  "unsigned long long int": { size: 8, alignment: 8 },
   "std::byte": { size: 1, alignment: 1 }
 };
 
-// Clang exposes typedef/using aliases through desugaredQualType. These names are
-// used only as layout fallbacks so direct non-fixed-width fields still remain a
-// lint concern under the MVP protocol policy.
-const CANONICAL_CPP_TYPE_SIZE: Record<string, { size: number; alignment: number }> = {
-  "signed char": { size: 1, alignment: 1 },
-  "unsigned char": { size: 1, alignment: 1 },
-  short: { size: 2, alignment: 2 },
-  "unsigned short": { size: 2, alignment: 2 },
-  int: { size: 4, alignment: 4 },
-  "unsigned int": { size: 4, alignment: 4 },
-  "long long": { size: 8, alignment: 8 },
-  "unsigned long long": { size: 8, alignment: 8 }
-};
+// Windows x64 uses LLP64: long/wchar_t are 4/2 bytes and long double is 8 bytes.
+// Clang normalizes legal spelling variants (for example `short unsigned int`) to
+// the canonical names represented above before they reach the AST view.
+const CANONICAL_CPP_TYPE_SIZE = BASE_TYPE_SIZE;
 
 const NETWORK_NODE_KINDS = new Set<NetworkNodeKind>([
   "simulator",
@@ -446,8 +470,45 @@ function stableId(kind: string, qualifiedName: string): string {
   return `${kind}:${createHash("sha1").update(qualifiedName).digest("hex").slice(0, 16)}`;
 }
 
-function contentHash(content: string): string {
+function contentHash(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
+}
+
+interface DecodedHeaderSource {
+  content: string;
+  encoding: WorkspaceHeaderEncoding;
+  rawHash: string;
+}
+
+function decodeHeaderBuffer(buffer: Buffer): DecodedHeaderSource {
+  const rawHash = contentHash(buffer);
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return { content: buffer.subarray(3).toString("utf8"), encoding: "utf8-bom", rawHash };
+  }
+  try {
+    return { content: new TextDecoder("utf-8", { fatal: true }).decode(buffer), encoding: "utf8", rawHash };
+  } catch {
+    try {
+      return { content: new TextDecoder("gb18030", { fatal: true }).decode(buffer), encoding: "gb18030", rawHash };
+    } catch {
+      return { content: buffer.toString("utf8"), encoding: "unknown", rawHash };
+    }
+  }
+}
+
+async function readHeaderSource(path: string): Promise<DecodedHeaderSource> {
+  return decodeHeaderBuffer(await fs.readFile(path));
+}
+
+async function readEditableHeaderContent(path: string): Promise<string> {
+  const source = await readHeaderSource(path);
+  if (source.encoding === "gb18030") {
+    throw new Error("当前 Header 使用 GBK/GB18030 编码。请先在工作区设置中执行“批量转为 UTF-8”，再进行结构化编辑。");
+  }
+  if (source.encoding === "unknown") {
+    throw new Error("当前 Header 编码无法可靠识别。请先将文件转换为 UTF-8，再进行结构化编辑。");
+  }
+  return source.content;
 }
 
 function resolveSourcePath(file: string | undefined, workspaceRoot: string, fallback: string): string {
@@ -1131,7 +1192,7 @@ async function collectSourceNotes(types: WorkspaceTypeView[]): Promise<SourceNot
   async function linesFor(file: string): Promise<string[]> {
     const cached = contentByFile.get(file);
     if (cached) return cached;
-    const lines = (await fs.readFile(file, "utf8")).split(/\r?\n/);
+    const lines = (await readHeaderSource(file)).content.split(/\r?\n/);
     contentByFile.set(file, lines);
     return lines;
   }
@@ -1612,8 +1673,8 @@ function detectEnumUnderlyingType(content: string, lineNumber: number, enumName:
   const lines = content.split(/\r?\n/);
   const escapedName = escapeRegExp(enumName);
   const window = lines.slice(Math.max(0, lineNumber - 1), Math.min(lines.length, lineNumber + 4)).join(" ");
-  const match = window.match(new RegExp(`\\benum\\s+(?:class\\s+)?${escapedName}\\s*:\\s*([^\\s\\{]+)`));
-  return match?.[1]?.trim();
+  const match = window.match(new RegExp(`\\benum\\s+(?:class\\s+)?${escapedName}\\s*:\\s*([^\\{]+?)\\s*\\{`));
+  return match?.[1]?.trim().replace(/\s+/g, " ");
 }
 
 function stripCommentsPreserveLines(content: string): string {
@@ -2044,9 +2105,17 @@ function parseHeaderIncludeDirectives(content: string): HeaderIncludeDirective[]
 }
 
 async function readFileView(path: string, root: string): Promise<WorkspaceFileView> {
-  const content = await fs.readFile(path, "utf8");
+  const source = await readHeaderSource(path);
+  const content = source.content;
   const includes = parseHeaderIncludeDirectives(content).map((directive) => directive.value);
-  return { path, relativePath: relative(root, path).replaceAll("\\", "/"), includes, content, contentHash: contentHash(content) };
+  return {
+    path,
+    relativePath: relative(root, path).replaceAll("\\", "/"),
+    includes,
+    content,
+    contentHash: source.rawHash,
+    encoding: source.encoding
+  };
 }
 
 async function headerDependencyFingerprints(
@@ -2089,8 +2158,9 @@ async function headerDependencyFingerprints(
     if (existing) return existing;
     const load = (async () => {
       try {
-        const content = await fs.readFile(normalized, "utf8");
-        externalContentHashes.set(identity, { path: normalized, hash: contentHash(content) });
+        const source = await readHeaderSource(normalized);
+        const content = source.content;
+        externalContentHashes.set(identity, { path: normalized, hash: source.rawHash });
         const dependencies: string[] = [];
         for (const directive of parseHeaderIncludeDirectives(content)) {
           const next = await resolveExistingInclude(normalized, directive.value, directive.quoted);
@@ -2339,8 +2409,22 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
         throwIfScanAborted(options?.signal);
         let usedCache = false;
         try {
+          const file = files[headerIndex];
+          if (file.encoding === "gb18030" || file.encoding === "unknown") {
+            const encodingDiagnostic: WorkspaceDiagnostic = {
+              severity: file.encoding === "unknown" ? "error" : "warning",
+              file: header,
+              message: file.encoding === "gb18030"
+                ? "检测到 GBK/GB18030 Header。源码已按原编码正确显示，但 Clang 仅接受 UTF-8；请在工作区设置中执行“批量转为 UTF-8”后重新扫描。"
+                : "Header 编码无法可靠识别，已跳过 Clang 解析；请先转换为 UTF-8。"
+            };
+            headerDiagnostics[headerIndex].push(encodingDiagnostic);
+            diagnostics.push(encodingDiagnostic);
+            const relativeHeader = file.relativePath;
+            return lastValidHeaderTypes(header) ?? workspaceIndex?.getLastValidHeaderTypes(relativeHeader) ?? [];
+          }
           const fingerprint = dependencyFingerprints.get(header) ?? contentHash(contentByHeader.get(header) ?? "");
-          const relativeHeader = files[headerIndex]?.relativePath ?? normalizeRelativePath(relative(root, header));
+          const relativeHeader = file.relativePath;
           const cached = cachedHeaderEntry(header, fingerprint) ?? workspaceIndex?.getHeaderEntry(relativeHeader, fingerprint);
           if (cached) {
             usedCache = true;
@@ -2356,7 +2440,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
             header,
             root,
             includeRoots,
-            contentByHeader.get(header) ?? await fs.readFile(header, "utf8"),
+            file.content,
             recoveryHeaders,
             (missingType, dependencyHeader) => headerDiagnostics[headerIndex].push({
               severity: "warning",
@@ -3782,11 +3866,54 @@ export async function createHeader(input: CreateHeaderInput): Promise<WorkspaceV
   return scanWorkspace(root);
 }
 
+export async function convertWorkspaceHeadersToUtf8(
+  input: ConvertWorkspaceHeadersToUtf8Input
+): Promise<WorkspaceEncodingConversionResult> {
+  const root = resolve(input.workspaceRoot);
+  const stat = await fs.stat(root);
+  if (!stat.isDirectory()) throw new Error("请选择工作区文件夹，而不是单个文件。");
+  const discovery = await discoverWorkspace(root);
+  const convertedPaths: string[] = [];
+  const failed: WorkspaceEncodingConversionResult["failed"] = [];
+  let skippedCount = 0;
+
+  for (const header of discovery.headers) {
+    const relativePath = normalizeRelativePath(relative(root, header));
+    try {
+      const source = await readHeaderSource(header);
+      if (source.encoding === "utf8") {
+        skippedCount += 1;
+        continue;
+      }
+      if (source.encoding === "unknown") {
+        failed.push({ relativePath, message: "编码无法可靠识别，未修改文件。" });
+        continue;
+      }
+      const currentHash = contentHash(await fs.readFile(header));
+      if (currentHash !== source.rawHash) {
+        failed.push({ relativePath, message: "转换前文件已被外部修改，已跳过以避免覆盖。" });
+        continue;
+      }
+      await atomicWriteFile(header, source.content);
+      convertedPaths.push(relativePath);
+    } catch (error) {
+      failed.push({ relativePath, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  return {
+    workspace: await scanWorkspace(root),
+    convertedPaths,
+    skippedCount,
+    failed
+  };
+}
+
 export async function createStruct(input: CreateStructInput): Promise<WorkspaceView> {
   const root = resolve(input.workspaceRoot);
   const header = assertWorkspaceFile(root, input.headerPath);
   const structName = sanitizeCppIdentifier(input.structName, "结构体名称");
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   if (new RegExp(`\\bstruct\\s+${structName}\\b`).test(content)) throw new Error(`结构体已存在：${structName}`);
   const insertion = `\n${renderStructDeclaration(structName)}\n`;
   const namespaceMarker = content.match(/\n}\s*\/\/\s*namespace\s+[A-Za-z0-9_:]+\s*(?=\n|$)/);
@@ -3802,7 +3929,7 @@ export async function createEnum(input: CreateEnumInput): Promise<WorkspaceView>
   const root = resolve(input.workspaceRoot);
   const header = assertWorkspaceFile(root, input.headerPath);
   const enumName = sanitizeCppIdentifier(input.enumName, "枚举名称");
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   if (new RegExp(`\\benum\\s+(?:class\\s+)?${enumName}\\b`).test(content)) throw new Error(`枚举已存在：${enumName}`);
   const insertion = `\n${renderEnumDeclaration(enumName)}\n`;
   const namespaceMarker = content.match(/\n}\s*\/\/\s*namespace\s+[A-Za-z0-9_:]+\s*(?=\n|$)/);
@@ -3855,10 +3982,12 @@ export async function updateHeaderContent(input: UpdateHeaderContentInput): Prom
   const root = resolve(input.workspaceRoot);
   const header = assertWorkspaceFile(root, input.headerPath);
   if (!HEADER_EXTENSIONS.has(extname(header).toLowerCase())) throw new Error("只能编辑 Header 文件内容。");
+  const currentSource = await readHeaderSource(header);
+  if (currentSource.encoding !== "utf8") {
+    throw new Error("当前 Header 不是无 BOM UTF-8 编码。请先在工作区设置中执行“批量转为 UTF-8”，再保存源码。");
+  }
   if (input.expectedHash) {
-    const currentContent = await fs.readFile(header, "utf8");
-    const currentHash = contentHash(currentContent);
-    if (currentHash !== input.expectedHash) {
+    if (currentSource.rawHash !== input.expectedHash) {
       throw new Error("Header 已被外部修改，已取消保存以避免静默覆盖。请重新扫描后合并改动。");
     }
   }
@@ -3885,7 +4014,7 @@ export async function updateHeaderIncludes(input: UpdateHeaderIncludesInput): Pr
   const graph = new Map<string, Set<string>>();
   for (const candidate of discovery.headers) {
     const from = includeReferenceForHeader(root, candidate);
-    const content = await fs.readFile(candidate, "utf8");
+    const content = await readEditableHeaderContent(candidate);
     const includes = [...content.matchAll(/^\s*#\s*include\s*"([^"]+)"/gm)]
       .map((match) => resolveInternalInclude(root, candidate, match[1], headerByRelativePath))
       .filter((target): target is string => Boolean(target))
@@ -3898,7 +4027,7 @@ export async function updateHeaderIncludes(input: UpdateHeaderIncludesInput): Pr
     }
   }
 
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const nextContent = rewriteInternalIncludes(content, includeReferences, headerByRelativePath);
   await validateHeaderContent(root, header, nextContent);
   await atomicWriteFile(header, nextContent);
@@ -3916,7 +4045,7 @@ export async function renameStruct(input: RenameStructInput): Promise<WorkspaceV
     throw new Error(`结构体已存在：${structName}`);
   }
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = structPattern(targetType.name);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
@@ -3932,7 +4061,7 @@ export async function deleteStruct(input: DeleteStructInput): Promise<WorkspaceV
   if (!targetType) throw new Error("未找到要删除的数据结构。");
   if (targetType.kind !== "struct") throw new Error("当前仅支持删除 struct。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = new RegExp(`\\n?struct\\s+${targetType.name}\\s*\\{[\\s\\S]*?\\n\\s*\\};\\n?`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
@@ -3952,7 +4081,7 @@ export async function renameEnum(input: RenameEnumInput): Promise<WorkspaceView>
     throw new Error(`类型已存在：${enumName}`);
   }
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = enumPattern(targetType.name);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 enum ${targetType.name} 的受控编辑区域。`);
@@ -3968,7 +4097,7 @@ export async function deleteEnum(input: DeleteEnumInput): Promise<WorkspaceView>
   if (!targetType) throw new Error("未找到要删除的枚举。");
   if (targetType.kind !== "enum") throw new Error("当前操作只支持 enum。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = new RegExp(`\\n?enum\\s+(?:class\\s+)?${targetType.name}[^\\{]*\\{[\\s\\S]*?\\n\\s*\\};\\n?`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 enum ${targetType.name} 的受控编辑区域。`);
@@ -3989,7 +4118,7 @@ export async function addField(input: AddFieldInput): Promise<WorkspaceView> {
   const initializer = sanitizeFieldInitializer(input.initializer);
   if (targetType.fields.some((field) => field.name === fieldName)) throw new Error(`字段已存在：${fieldName}`);
 
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = new RegExp(`(struct\\s+${targetType.name}\\s*\\{)([\\s\\S]*?)(\\n\\s*\\};)`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
@@ -4017,7 +4146,7 @@ async function findEditableField(root: string, typeId: string, fieldId: string):
   if (!targetField) throw new Error("未找到要编辑的字段。");
   if (!targetField.location?.line) throw new Error("该字段缺少源码位置，暂不能受控编辑。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const lines = content.split(/\r?\n/);
   const lineIndex = targetField.location.line - 1;
   const line = lines[lineIndex] ?? "";
@@ -4069,7 +4198,7 @@ async function findEditableEnumValue(root: string, typeId: string, valueId: stri
   if (!targetValue) throw new Error("未找到要编辑的枚举项。");
   if (!targetValue.location?.line) throw new Error("该枚举项缺少源码位置，暂不能受控编辑。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const lines = content.split(/\r?\n/);
   const lineIndex = targetValue.location.line - 1;
   const line = lines[lineIndex] ?? "";
@@ -4088,7 +4217,7 @@ export async function addEnumValue(input: AddEnumValueInput): Promise<WorkspaceV
   const valueName = sanitizeCppIdentifier(input.valueName, "枚举项名称");
   if (targetType.values.some((value) => value.name === valueName)) throw new Error(`枚举项已存在：${valueName}`);
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = enumBlockPattern(targetType.name);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 enum ${targetType.name} 的受控编辑区域。`);
@@ -4373,7 +4502,7 @@ function findTypeDeclarationLine(type: WorkspaceTypeView): NoteSourceTarget | nu
 
 async function syncNoteToSource(root: string, target: NoteSourceTarget, note: string): Promise<void> {
   const header = assertWorkspaceFile(root, target.header);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const lines = content.split(/\r?\n/);
   let lineIndex = target.lineIndex;
   if (lineIndex < 0 && target.declarationKind && target.declarationName) {

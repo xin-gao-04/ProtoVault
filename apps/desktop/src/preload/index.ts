@@ -3,6 +3,7 @@ import type { AssistantAskInput, AssistantAskResponse, AssistantRuntimeStatus } 
 import type {
   AddFieldInput,
   AddEnumValueInput,
+  ConvertWorkspaceHeadersToUtf8Input,
   CreateBaselineTagInput,
   CreateEnumInput,
   CreateHeaderInput,
@@ -55,6 +56,7 @@ import type {
   WorkspaceExternalChange,
   WorkspaceScanProgress,
   WorkspaceLintReport,
+  WorkspaceEncodingConversionResult,
   WorkspaceView
 } from "../shared/workspace";
 
@@ -66,6 +68,7 @@ export interface ProtoVaultDesktopApi {
   restoreLastWorkspace(): Promise<WorkspaceView | null>;
   pickIncludePath(workspaceRoot: string): Promise<string | null>;
   updateWorkspaceIncludePaths(input: UpdateWorkspaceIncludePathsInput): Promise<WorkspaceView>;
+  convertWorkspaceHeadersToUtf8(input: ConvertWorkspaceHeadersToUtf8Input): Promise<WorkspaceEncodingConversionResult>;
   openFileLocation(input: { workspaceRoot: string; filePath: string }): Promise<boolean>;
   onScanProgress(listener: (progress: WorkspaceScanProgress) => void): () => void;
   onExternalChange(listener: (change: WorkspaceExternalChange) => void): () => void;
@@ -129,6 +132,7 @@ contextBridge.exposeInMainWorld("protoVault", {
   restoreLastWorkspace: () => ipcRenderer.invoke("workspace:restore-last"),
   pickIncludePath: (workspaceRoot) => ipcRenderer.invoke("workspace:pick-include-path", workspaceRoot),
   updateWorkspaceIncludePaths: (input) => ipcRenderer.invoke("workspace:update-include-paths", input),
+  convertWorkspaceHeadersToUtf8: (input) => ipcRenderer.invoke("workspace:convert-headers-utf8", input),
   openFileLocation: (input) => ipcRenderer.invoke("workspace:open-file-location", input),
   onScanProgress: (listener) => {
     const wrapped = (_event: IpcRendererEvent, progress: WorkspaceScanProgress): void => listener(progress);

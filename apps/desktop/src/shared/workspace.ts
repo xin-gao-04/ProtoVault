@@ -151,7 +151,10 @@ export interface WorkspaceFileView {
   includes: string[];
   content: string;
   contentHash: string;
+  encoding: WorkspaceHeaderEncoding;
 }
+
+export type WorkspaceHeaderEncoding = "utf8" | "utf8-bom" | "gb18030" | "unknown";
 
 export interface WorkspaceDirectoryView {
   path: string;
@@ -341,6 +344,17 @@ export interface UpdateHeaderContentInput {
   headerPath: string;
   content: string;
   expectedHash?: string;
+}
+
+export interface ConvertWorkspaceHeadersToUtf8Input {
+  workspaceRoot: string;
+}
+
+export interface WorkspaceEncodingConversionResult {
+  workspace: WorkspaceView;
+  convertedPaths: string[];
+  skippedCount: number;
+  failed: Array<{ relativePath: string; message: string }>;
 }
 
 export interface UpdateHeaderIncludesInput {

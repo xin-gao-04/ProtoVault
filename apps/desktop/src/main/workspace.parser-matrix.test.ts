@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearWorkspaceRuntimeCaches,
+  convertWorkspaceHeadersToUtf8,
   generateProtocolDocument,
   lintWorkspace,
   scanWorkspace,
@@ -309,6 +310,125 @@ struct Telemetry {\r
     ]);
     expect(telemetry?.layout).toMatchObject({ size: 8, partial: false });
     expect(workspace.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
+  }, 45_000);
+
+  it("detects GBK comments, converts the workspace atomically, and restores parsing", async () => {
+    const root = await workspaceRoot("gbk-conversion");
+    const target = resolve(root, "headers/legacy_gbk.hpp");
+    await mkdir(dirname(target), { recursive: true });
+    const gbkContent = Buffer.concat([
+      Buffer.from("#pragma once\nnamespace encoding {\n/// ", "ascii"),
+      Buffer.from("d6d0cec4d0add2e9", "hex"),
+      Buffer.from("\nstruct LegacyPacket {\n  unsigned short code; // ", "ascii"),
+      Buffer.from("b1e0bac5", "hex"),
+      Buffer.from("\n};\n}\n", "ascii")
+    ]);
+    await writeFile(target, gbkContent);
+
+    const detected = await scanWorkspace(root);
+    expect(detected.files[0]).toMatchObject({ encoding: "gb18030", contentHash: expect.any(String) });
+    expect(detected.files[0].content).toContain("中文协议");
+    expect(detected.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ severity: "warning", file: target, message: expect.stringContaining("批量转为 UTF-8") })
+    ]));
+    expect(detected.types).toEqual([]);
+    await expect(updateHeaderContent({
+      workspaceRoot: root,
+      headerPath: target,
+      content: `${detected.files[0].content}\n// unsafe implicit conversion\n`,
+      expectedHash: detected.files[0].contentHash
+    })).rejects.toThrow("批量转为 UTF-8");
+    expect(await readFile(target)).toEqual(gbkContent);
+
+    const converted = await convertWorkspaceHeadersToUtf8({ workspaceRoot: root });
+    expect(converted.convertedPaths).toEqual(["headers/legacy_gbk.hpp"]);
+    expect(converted.failed).toEqual([]);
+    expect(converted.workspace.files[0].encoding).toBe("utf8");
+    const legacy = converted.workspace.types.find((type) => type.qualifiedName === "encoding::LegacyPacket");
+    expect(legacy?.note).toBe("中文协议");
+    expect(legacy?.fields[0]).toMatchObject({ name: "code", type: "unsigned short", note: "编号" });
+    expect(legacy?.layout).toMatchObject({ size: 2, partial: false });
+    const utf8Bytes = await readFile(target);
+    expect(() => new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(utf8Bytes))).not.toThrow();
+  }, 45_000);
+
+  it("supports standard signed and unsigned integer spellings with Windows x64 layout", async () => {
+    const root = await workspaceRoot("builtin-integers");
+    await header(root, "headers/builtins.hpp", `#pragma once
+namespace builtin {
+enum class SmallCode : unsigned short { None = 0, Ready = 1 };
+struct IntegerPacket {
+  signed char signedByte;
+  unsigned char unsignedByte;
+  short shortValue;
+  short unsigned int unsignedShortValue;
+  signed int signedValue;
+  unsigned unsignedValue;
+  long longValue;
+  unsigned long unsignedLongValue;
+  signed long long signedLongLongValue;
+  unsigned long long unsignedLongLongValue;
+  wchar_t wideCharacter;
+  char16_t utf16Character;
+  char32_t utf32Character;
+  long double extendedValue;
+};
+struct SpellingVariants {
+  short int shortInt;
+  signed short signedShort;
+  signed short int signedShortInt;
+  unsigned short int unsignedShortInt;
+  long int longInt;
+  signed long signedLong;
+  signed long int signedLongInt;
+  unsigned long int unsignedLongInt;
+  long long int longLongInt;
+  signed long long int signedLongLongInt;
+  unsigned long long int unsignedLongLongInt;
+  signed signedInt;
+};
+}
+`);
+
+    const workspace = await scanWorkspace(root);
+    expect(workspace.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
+    const packet = workspace.types.find((type) => type.qualifiedName === "builtin::IntegerPacket");
+    expect(packet?.fields.map((field) => field.type)).toEqual([
+      "signed char",
+      "unsigned char",
+      "short",
+      "unsigned short",
+      "int",
+      "unsigned int",
+      "long",
+      "unsigned long",
+      "long long",
+      "unsigned long long",
+      "wchar_t",
+      "char16_t",
+      "char32_t",
+      "long double"
+    ]);
+    expect(packet?.layout).toMatchObject({ size: 56, alignment: 8, paddingBytes: 2, partial: false });
+    const variants = workspace.types.find((type) => type.qualifiedName === "builtin::SpellingVariants");
+    expect(variants?.fields.map((field) => field.type)).toEqual([
+      "short",
+      "short",
+      "short",
+      "unsigned short",
+      "long",
+      "long",
+      "long",
+      "unsigned long",
+      "long long",
+      "long long",
+      "unsigned long long",
+      "int"
+    ]);
+    expect(variants?.layout).toMatchObject({ size: 56, alignment: 8, paddingBytes: 4, partial: false });
+    expect(workspace.types.find((type) => type.qualifiedName === "builtin::SmallCode")?.layout).toMatchObject({ size: 2, partial: false });
+    const lint = await lintWorkspace(root);
+    expect(lint.issues.filter((item) => item.ruleId === "type.unresolved" || item.ruleId === "layout.field-unsupported")).toEqual([]);
   }, 45_000);
 
   it("reports monotonic progress and preserves healthy results in a larger mixed workspace", async () => {

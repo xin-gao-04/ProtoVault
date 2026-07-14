@@ -9,8 +9,10 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
   const desktopRoot = resolve(import.meta.dirname, "../..");
   const fixtureRoot = resolve(desktopRoot, "../../fixtures");
   const geometryHeader = resolve(fixtureRoot, "radar-workspace/headers/common/geometry.hpp");
+  const trackHeader = resolve(fixtureRoot, "radar-workspace/headers/radar/track.hpp");
   const networkConfig = resolve(fixtureRoot, ".protocol/network/network.json");
   const originalGeometryHeader = await readFile(geometryHeader, "utf8");
+  const originalTrackHeader = await readFile(trackHeader, "utf8");
   const originalNetworkConfig = await readFile(networkConfig, "utf8").catch(() => null);
   const appDataRoot = await mkdtemp(resolve(tmpdir(), "protovault-e2e-workspace-appdata-"));
   const application = await electron.launch({
@@ -280,7 +282,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(page.getByRole("heading", { name: "基础支持类型" })).toBeVisible();
     await page.locator(".field-type-menu button", { hasText: "std::uint16_t" }).click();
     await expect(editor.getByRole("textbox", { name: "新增字段类型", exact: true })).toHaveValue("std::uint16_t");
-    await editor.getByRole("textbox", { name: "新增字段类型", exact: true }).fill("int");
+    await editor.getByRole("textbox", { name: "新增字段类型", exact: true }).fill("std::vector<int>");
     await editor.locator("tr.draft-row").getByRole("button", { name: "保存" }).click();
     await expect(page.getByText("字段类型不在支持范围内")).toBeVisible();
     await editor.locator("tr.draft-row").getByRole("button", { name: "取消" }).click();
@@ -435,8 +437,6 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await ecefRow.getByRole("textbox", { name: "ECEF 枚举项注释" }).fill(noteText);
     await expect(tabStrip.getByRole("button", { name: /CoordinateFrame 未保存/ })).toBeVisible();
     await page.keyboard.press("Control+S");
-    await expect(page.getByText("已保存枚举项：ECEF")).toBeVisible();
-    await page.keyboard.press("Control+S");
     await expect(page.getByText("注释已同步到 Header 和 .protocol/meta/metadata.json")).toBeVisible();
     await expect(tabStrip.getByRole("button", { name: /^(预览|切换到) CoordinateFrame$/ })).toBeVisible();
     await expect.poll(async () => readFile(geometryHeader, "utf8")).toContain(noteText);
@@ -469,6 +469,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
       }
     }
     await writeFile(geometryHeader, originalGeometryHeader, "utf8");
+    await writeFile(trackHeader, originalTrackHeader, "utf8");
     if (originalNetworkConfig === null) {
       await rm(resolve(fixtureRoot, ".protocol/network"), { recursive: true, force: true });
     } else {
