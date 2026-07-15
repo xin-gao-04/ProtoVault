@@ -30,6 +30,7 @@ import type {
 } from "../../shared/workspace";
 import { APP_THEMES, graphThemeForAppTheme, type AppThemeId, type GraphThemePreset } from "./themes";
 import { protocolGraphMotionPolicy, shouldSettleProtocolGraph } from "./graph-motion";
+import { deriveFlowCanvasLayout } from "./flow-canvas-layout";
 import { ProblemsPanel } from "./components/ProblemsPanel";
 import "./styles.css";
 
@@ -4709,6 +4710,8 @@ type FlowCanvasRow = {
   bindings: WorkspaceProtocolBindingView[];
   risk: FlowCanvasRisk;
   y: number;
+  sourceY: number;
+  targetY: number;
 };
 
 function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSelectFlowView, onEditLink, onEditBinding, onGenerateReport, onOpenProtocolType }: {
@@ -4733,7 +4736,6 @@ function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSe
     return result;
   }, [analysis.bindings]);
   const maxBandwidth = Math.max(1, ...analysis.links.map((link) => link.estimatedBandwidthBps));
-  const rowHeight = 132;
   const topOffset = 112;
   const stageWidth = 760;
   const sourceX = 22;
@@ -4741,18 +4743,24 @@ function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSe
   const payloadX = 250;
   const payloadWidth = 260;
   const targetX = 574;
-  const rows = React.useMemo<FlowCanvasRow[]>(() => analysis.links.map((link, index) => {
+  const layout = React.useMemo(() => deriveFlowCanvasLayout(analysis.links), [analysis.links]);
+  const layoutLinkById = React.useMemo(() => new Map(layout.links.map((link) => [link.id, link])), [layout.links]);
+  const rows = React.useMemo<FlowCanvasRow[]>(() => analysis.links.map((link) => {
     const bindings = bindingsByLink.get(link.id) ?? [];
+    const linkLayout = layoutLinkById.get(link.id);
     return {
       link,
       source: nodeById.get(link.fromNodeId),
       target: nodeById.get(link.toNodeId),
       bindings,
       risk: flowCanvasRisk(link, bindings),
-      y: topOffset + index * rowHeight
+      y: linkLayout?.y ?? topOffset,
+      sourceY: linkLayout?.sourceY ?? topOffset,
+      targetY: linkLayout?.targetY ?? topOffset
     };
-  }), [analysis.links, bindingsByLink, nodeById]);
-  const stageHeight = Math.max(420, topOffset + Math.max(rows.length, 1) * rowHeight + 70);
+  }), [analysis.links, bindingsByLink, layoutLinkById, nodeById]);
+  const rowByLinkId = React.useMemo(() => new Map(rows.map((row) => [row.link.id, row])), [rows]);
+  const stageHeight = layout.height;
   const [selectedLinkId, setSelectedLinkId] = React.useState<string | null>(rows[0]?.link.id ?? null);
   React.useEffect(() => {
     if (!rows.some((row) => row.link.id === selectedLinkId)) {
@@ -4814,32 +4822,42 @@ function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSe
             {rows.map((row) => {
               const strokeWidth = flowCanvasStrokeWidth(row.link.estimatedBandwidthBps, maxBandwidth);
               const selected = row.link.id === selectedRow?.link.id;
+              const path = `M ${sourceX + nodeWidth} ${row.sourceY} C ${sourceX + nodeWidth + 32} ${row.sourceY}, ${payloadX - 40} ${row.y}, ${payloadX} ${row.y} M ${payloadX + payloadWidth} ${row.y} C ${payloadX + payloadWidth + 40} ${row.y}, ${targetX - 32} ${row.targetY}, ${targetX} ${row.targetY}`;
               return <g key={row.link.id} className={`flow-canvas-edge ${row.risk}${selected ? " selected" : ""}`}>
                 <path
-                  d={`M ${sourceX + nodeWidth} ${row.y} C ${sourceX + nodeWidth + 110} ${row.y - 34}, ${targetX - 130} ${row.y + 34}, ${targetX} ${row.y}`}
+                  d={path}
                   strokeWidth={strokeWidth}
                   onClick={() => setSelectedLinkId(row.link.id)}
                 />
                 <path
                   className="pulse"
-                  d={`M ${sourceX + nodeWidth} ${row.y} C ${sourceX + nodeWidth + 110} ${row.y - 34}, ${targetX - 130} ${row.y + 34}, ${targetX} ${row.y}`}
+                  d={path}
                   strokeWidth={Math.max(2, strokeWidth * 0.32)}
                   onClick={() => setSelectedLinkId(row.link.id)}
                 />
               </g>;
             })}
           </svg>
-          {rows.map((row) => <React.Fragment key={row.link.id}>
-            <button
-              className={`flow-node-card source ${row.risk}${row.link.id === selectedRow?.link.id ? " selected" : ""}`}
-              style={{ left: sourceX, top: row.y - 42, width: nodeWidth }}
-              onClick={() => setSelectedLinkId(row.link.id)}
-              onDoubleClick={() => row.source && onEditLink(row.link)}
+          {layout.sources.map((nodeLayout) => {
+            const connectedRows = nodeLayout.linkIds.map((linkId) => rowByLinkId.get(linkId)).filter((row): row is FlowCanvasRow => Boolean(row));
+            const primaryRow = connectedRows.find((row) => row.link.id === selectedLinkId) ?? connectedRows[0];
+            const source = primaryRow?.source;
+            const selected = connectedRows.some((row) => row.link.id === selectedLinkId);
+            const risk = combinedFlowCanvasRisk(connectedRows);
+            return primaryRow ? <button
+              key={`source:${nodeLayout.id}`}
+              aria-label={`生产节点 ${source?.name ?? primaryRow.link.fromNodeName ?? nodeLayout.id}`}
+              className={`flow-node-card source ${risk}${selected ? " selected" : ""}`}
+              style={{ left: sourceX, top: nodeLayout.y - 42, width: nodeWidth }}
+              onClick={() => setSelectedLinkId(primaryRow.link.id)}
+              onDoubleClick={() => onEditLink(primaryRow.link)}
             >
-              <b>{row.source?.name ?? row.link.fromNodeName ?? row.link.fromNodeId}</b>
-              <small>{row.source ? `${networkNodeKindLabel(row.source.kind)} · ${row.source.subsystem || "未分系统"}` : "未知源节点"}</small>
-              <span>出 {formatBandwidth(row.source?.outgoingBandwidthBps ?? row.link.estimatedBandwidthBps)}</span>
-            </button>
+              <b>{source?.name ?? primaryRow.link.fromNodeName ?? nodeLayout.id}</b>
+              <small>{source ? `${networkNodeKindLabel(source.kind)} · ${source.subsystem || "未分系统"}` : "未知源节点"}</small>
+              <span>发往 {new Set(connectedRows.map((row) => row.link.toNodeId)).size} 个节点 · 出 {formatBandwidth(source?.outgoingBandwidthBps ?? connectedRows.reduce((sum, row) => sum + row.link.estimatedBandwidthBps, 0))}</span>
+            </button> : null;
+          })}
+          {rows.map((row) => <React.Fragment key={row.link.id}>
             <div
               className={`flow-payload-stack ${row.risk}${row.link.id === selectedRow?.link.id ? " selected" : ""}`}
               style={{ left: payloadX, top: row.y - 50, width: payloadWidth }}
@@ -4859,17 +4877,26 @@ function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSe
                 {row.bindings.length > 4 && <span className="more">+{row.bindings.length - 4}</span>}
               </div>
             </div>
-            <button
-              className={`flow-node-card target ${row.risk}${row.link.id === selectedRow?.link.id ? " selected" : ""}`}
-              style={{ left: targetX, top: row.y - 42, width: nodeWidth }}
-              onClick={() => setSelectedLinkId(row.link.id)}
-              onDoubleClick={() => row.target && onEditLink(row.link)}
-            >
-              <b>{row.target?.name ?? row.link.toNodeName ?? row.link.toNodeId}</b>
-              <small>{row.target ? `${networkNodeKindLabel(row.target.kind)} · ${row.target.subsystem || "未分系统"}` : "未知目标节点"}</small>
-              <span>入 {formatBandwidth(row.target?.incomingBandwidthBps ?? row.link.estimatedBandwidthBps)}</span>
-            </button>
           </React.Fragment>)}
+          {layout.targets.map((nodeLayout) => {
+            const connectedRows = nodeLayout.linkIds.map((linkId) => rowByLinkId.get(linkId)).filter((row): row is FlowCanvasRow => Boolean(row));
+            const primaryRow = connectedRows.find((row) => row.link.id === selectedLinkId) ?? connectedRows[0];
+            const target = primaryRow?.target;
+            const selected = connectedRows.some((row) => row.link.id === selectedLinkId);
+            const risk = combinedFlowCanvasRisk(connectedRows);
+            return primaryRow ? <button
+              key={`target:${nodeLayout.id}`}
+              aria-label={`消费节点 ${target?.name ?? primaryRow.link.toNodeName ?? nodeLayout.id}`}
+              className={`flow-node-card target ${risk}${selected ? " selected" : ""}`}
+              style={{ left: targetX, top: nodeLayout.y - 42, width: nodeWidth }}
+              onClick={() => setSelectedLinkId(primaryRow.link.id)}
+              onDoubleClick={() => onEditLink(primaryRow.link)}
+            >
+              <b>{target?.name ?? primaryRow.link.toNodeName ?? nodeLayout.id}</b>
+              <small>{target ? `${networkNodeKindLabel(target.kind)} · ${target.subsystem || "未分系统"}` : "未知目标节点"}</small>
+              <span>接收 {connectedRows.length} 条链路 · 入 {formatBandwidth(target?.incomingBandwidthBps ?? connectedRows.reduce((sum, row) => sum + row.link.estimatedBandwidthBps, 0))}</span>
+            </button> : null;
+          })}
         </div>
       </div>
 
@@ -4916,6 +4943,12 @@ function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSe
 function flowCanvasRisk(link: WorkspaceNetworkLinkView, bindings: WorkspaceProtocolBindingView[]): FlowCanvasRisk {
   if (link.critical || isLinkOverBandwidthLimit(link) || bindings.some((binding) => binding.criticality === "critical")) return "critical";
   if (bindings.some((binding) => binding.criticality === "high" || binding.payloadSize === undefined || binding.peakMultiplier > 2)) return "warning";
+  return "normal";
+}
+
+function combinedFlowCanvasRisk(rows: FlowCanvasRow[]): FlowCanvasRisk {
+  if (rows.some((row) => row.risk === "critical")) return "critical";
+  if (rows.some((row) => row.risk === "warning")) return "warning";
   return "normal";
 }
 

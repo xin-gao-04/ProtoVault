@@ -143,6 +143,7 @@ struct GenericPacket { T value; };
 
 struct PlainPacket { int value; };
 struct DerivedPacket : PlainPacket { int extra; };
+struct FinalDerivedPacket final : PlainPacket { int extra; };
 union VariantPacket { int integer; float decimal; };
 
 struct RuntimePacket {
@@ -165,9 +166,11 @@ struct ConditionalPacket { int value; };
     expect(names).toContain("RuntimePacket");
     expect(names).not.toContain("GenericPacket");
     expect(names).not.toContain("DerivedPacket");
+    expect(names).not.toContain("FinalDerivedPacket");
     const messages = workspace.diagnostics.map((item) => item.message).join("\n");
     expect(messages).toContain("模板类型 GenericPacket");
     expect(messages).toContain("继承结构 DerivedPacket");
+    expect(messages).toContain("继承结构 FinalDerivedPacket");
     expect(messages).toContain("union VariantPacket");
     expect(messages).toContain("class StatefulPacket");
     expect(messages).toContain("位域字段");
@@ -178,6 +181,81 @@ struct ConditionalPacket { int value; };
     const lint = await lintWorkspace(root);
     expect(lint.issues).toEqual(expect.arrayContaining([
       expect.objectContaining({ ruleId: "type.unsupported-runtime", targetId: expect.stringContaining("field:") })
+    ]));
+  }, 45_000);
+
+  it("keeps data IR for structs with constructors, destructors, methods, final, alignment, and attributes", async () => {
+    const root = await workspaceRoot("record-methods");
+    await header(root, "headers/records.hpp", `#pragma once
+#include <cstdint>
+namespace protocol::records {
+#define PROTOCOL_API
+struct FinalPacket final {
+  std::uint32_t id;
+  FinalPacket() : id(0) {}
+  explicit FinalPacket(std::uint32_t value) : id(value) {}
+  ~FinalPacket() = default;
+  std::uint32_t value() const { return id; }
+};
+
+struct alignas(16) AlignedPacket {
+  std::uint64_t timestamp;
+  void reset() { timestamp = 0; }
+};
+
+struct [[nodiscard]] AttributedPacket {
+  std::uint16_t code;
+};
+
+struct PROTOCOL_API ExportedPacket {
+  std::uint8_t state;
+};
+
+struct alignas(32) AlignedEnvelope {
+  struct NestedPacket {
+    std::uint32_t sequence;
+  };
+  NestedPacket nested;
+};
+}
+`);
+
+    const workspace = await scanWorkspace(root);
+    expect(workspace.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
+    expect(workspace.types.map((type) => type.qualifiedName)).toEqual(expect.arrayContaining([
+      "protocol::records::FinalPacket",
+      "protocol::records::AlignedPacket",
+      "protocol::records::AttributedPacket",
+      "protocol::records::ExportedPacket",
+      "protocol::records::AlignedEnvelope",
+      "protocol::records::AlignedEnvelope::NestedPacket"
+    ]));
+    expect(workspace.types.find((type) => type.name === "FinalPacket")?.fields.map((field) => field.name)).toEqual(["id"]);
+    expect(workspace.types.find((type) => type.name === "AlignedPacket")?.fields.map((field) => field.name)).toEqual(["timestamp"]);
+    expect(workspace.diagnostics.map((item) => item.message).join("\n")).toContain("成员函数");
+  }, 45_000);
+
+  it("recovers healthy fields when a constructor or member-function body has a compiler error", async () => {
+    const root = await workspaceRoot("method-error-recovery");
+    const target = await header(root, "headers/recoverable.hpp", `#pragma once
+struct RecoverablePacket {
+  int id;
+  int sequence;
+  RecoverablePacket() : id(0), sequence(0) {}
+  void refresh() {
+    missing_runtime_symbol();
+  }
+};
+`);
+
+    const workspace = await scanWorkspace(root);
+    expect(workspace.types.find((type) => type.name === "RecoverablePacket")?.fields.map((field) => field.name)).toEqual([
+      "id",
+      "sequence"
+    ]);
+    expect(workspace.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ severity: "error", file: target, line: 7 }),
+      expect.objectContaining({ severity: "warning", message: expect.stringContaining("成员函数") })
     ]));
   }, 45_000);
 

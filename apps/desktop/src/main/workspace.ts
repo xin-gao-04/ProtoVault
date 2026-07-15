@@ -238,7 +238,7 @@ interface AstNode {
   type?: { qualType?: string; desugaredQualType?: string };
   value?: string | boolean;
   loc?: AstLocation;
-  range?: { begin?: AstLocation };
+  range?: { begin?: AstLocation; end?: AstLocation };
   inner?: AstNode[];
 }
 
@@ -1769,6 +1769,25 @@ function countOccurrences(value: string, char: string): number {
   return [...value].filter((item) => item === char).length;
 }
 
+function structCandidateName(declarationPrefix: string): string | undefined {
+  const normalized = declarationPrefix
+    .replace(/\[\[[\s\S]*?\]\]/g, " ")
+    .replace(/\b(?:alignas|__declspec)\s*\([^()]*\)/g, " ")
+    .replace(/\b__attribute__\s*\(\([^)]*\)\)/g, " ")
+    .replace(/\bfinal\b/g, " ")
+    .trim();
+  if (!normalized || /[*&=\[\],]/.test(normalized)) return undefined;
+  const tokens = normalized.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+  if (tokens.length === 1) return tokens[0];
+  // Export macros commonly appear between `struct` and its name. Only accept
+  // multiple tokens when every prefix token looks like a macro, otherwise a
+  // declaration such as `struct Packet value;` would incorrectly add `value`.
+  if (tokens.length > 1 && tokens.slice(0, -1).every((token) => /^[A-Z_][A-Z0-9_]*$/.test(token))) {
+    return tokens[tokens.length - 1];
+  }
+  return undefined;
+}
+
 function sourceScopesAtLine(content: string, targetLine: number): string[] {
   const lines = stripCommentsPreserveLines(content).split(/\r?\n/);
   const stack: Array<{ name: string; depth: number }> = [];
@@ -1783,8 +1802,9 @@ function sourceScopesAtLine(content: string, targetLine: number): string[] {
       }
     }
     if (index + 1 < targetLine) {
-      for (const match of line.matchAll(/\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:final\s*)?\{/g)) {
-        stack.push({ name: match[1], depth: braceDepth + 1 });
+      for (const match of line.matchAll(/\bstruct\s+([^{};:]*?)\s*\{/g)) {
+        const name = structCandidateName(match[1]);
+        if (name) stack.push({ name, depth: braceDepth + 1 });
       }
     }
     if (index + 1 >= targetLine) break;
@@ -1796,8 +1816,9 @@ function sourceScopesAtLine(content: string, targetLine: number): string[] {
 function extractAstDumpCandidateNames(content: string): string[] {
   const withoutLineComments = stripCommentsPreserveLines(content);
   const names = new Set<string>();
-  for (const match of withoutLineComments.matchAll(/\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?=[\{:;])/g)) {
-    names.add(match[1]);
+  for (const match of withoutLineComments.matchAll(/\bstruct\s+([^{};:]*?)(?=\s*[:{;])/g)) {
+    const name = structCandidateName(match[1]);
+    if (name) names.add(name);
   }
   for (const match of withoutLineComments.matchAll(/\benum\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?=[:\{])/g)) {
     names.add(match[1]);
@@ -1832,9 +1853,11 @@ function unsupportedSourcePolicy(content: string, header: string): {
     excludedTypeNames.add(match[1]);
     add(match.index, `模板类型 ${match[1]} 超出 MVP 可编辑协议范围，已保留在源码视图但不会进入结构化 IR。`);
   }
-  for (const match of source.matchAll(/\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*:[^{;]+\{/g)) {
-    excludedTypeNames.add(match[1]);
-    add(match.index, `继承结构 ${match[1]} 超出 MVP 可编辑协议范围，已保留在源码视图但不会进入结构化 IR。`);
+  for (const match of source.matchAll(/\bstruct\s+([^{};:]*?)\s*:[^{;]+\{/g)) {
+    const name = structCandidateName(match[1]);
+    if (!name) continue;
+    excludedTypeNames.add(name);
+    add(match.index, `继承结构 ${name} 超出 MVP 可编辑协议范围，已保留在源码视图但不会进入结构化 IR。`);
   }
   for (const match of source.matchAll(/\bunion\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g)) {
     add(match.index, `union ${match[1]} 暂不支持结构化编辑，已保留在源码视图。`);
@@ -1879,6 +1902,43 @@ function diagnosticTouchesType(diagnostic: WorkspaceDiagnostic, type: WorkspaceT
   if (!diagnostic.line || !type.location?.line) return false;
   if (diagnostic.file && resolve(diagnostic.file).toLowerCase() !== resolve(type.file).toLowerCase()) return false;
   return diagnostic.line >= type.location.line && diagnostic.line <= declarationEndLine(content, type.location.line);
+}
+
+interface AstSourceLineRange {
+  file: string;
+  startLine: number;
+  endLine: number;
+}
+
+function collectAstMethodRanges(documents: AstNode[], workspaceRoot: string, header: string): AstSourceLineRange[] {
+  const methodKinds = new Set(["CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl", "CXXConversionDecl"]);
+  const ranges: AstSourceLineRange[] = [];
+  const visit = (node: AstNode): void => {
+    if (node.kind && methodKinds.has(node.kind)) {
+      const startLocation = node.range?.begin ?? node.loc;
+      const endLocation = node.range?.end ?? node.loc ?? startLocation;
+      const startLine = startLocation?.line ?? node.loc?.line;
+      const endLine = endLocation?.line ?? startLine;
+      if (startLine !== undefined) {
+        ranges.push({
+          file: resolveSourcePath(pathFromLocation(node.loc) ?? pathFromLocation(startLocation) ?? header, workspaceRoot, header),
+          startLine,
+          endLine: Math.max(startLine, endLine ?? startLine)
+        });
+      }
+    }
+    for (const child of node.inner ?? []) visit(child);
+  };
+  documents.forEach(visit);
+  return ranges;
+}
+
+function diagnosticTouchesMethod(diagnostic: WorkspaceDiagnostic, methodRanges: AstSourceLineRange[]): boolean {
+  if (!diagnostic.line) return false;
+  return methodRanges.some((range) => {
+    if (diagnostic.file && resolve(diagnostic.file).toLowerCase() !== resolve(range.file).toLowerCase()) return false;
+    return diagnostic.line! >= range.startLine && diagnostic.line! <= range.endLine;
+  });
 }
 
 function workspaceTypeDeclarationHeaders(files: WorkspaceFileView[]): Map<string, string> {
@@ -2085,9 +2145,12 @@ async function scanHeader(
         effectiveDiagnostics.forEach(emitDiagnostic);
         const documents = parseAstDumpDocuments(error.astOutput);
         astUnsupportedDiagnostics.push(...collectAstUnsupportedDiagnostics(documents, root, header));
+        const methodRanges = collectAstMethodRanges(documents, root, header);
         const recovered = collectAstDocumentTypes(documents, root, header, candidateName)
           .filter((type) => !policy.excludedTypeNames.has(type.name))
-          .filter((type) => !effectiveDiagnostics.some((diagnostic) => diagnosticTouchesType(diagnostic, type, content)));
+          .filter((type) => !effectiveDiagnostics.some((diagnostic) =>
+            diagnosticTouchesType(diagnostic, type, content) && !diagnosticTouchesMethod(diagnostic, methodRanges)
+          ));
         types.push(...recovered);
         stdout = "";
         break;

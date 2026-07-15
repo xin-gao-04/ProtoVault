@@ -71,6 +71,11 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await network.getByRole("button", { name: "添加节点" }).click();
     await expect(page.getByText("已创建网络节点：E2E TrackService")).toBeVisible();
 
+    await network.getByLabel("名称").fill("E2E Recorder");
+    await network.getByLabel("类型").selectOption({ label: "记录/存储" });
+    await network.getByRole("button", { name: "添加节点" }).click();
+    await expect(page.getByText("已创建网络节点：E2E Recorder")).toBeVisible();
+
     await network.getByRole("button", { name: "链路" }).click();
     await network.getByLabel("名称").fill("E2E DDS Link");
     await network.getByLabel("源节点").selectOption({ label: "E2E RadarModel" });
@@ -80,6 +85,14 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await network.getByRole("button", { name: "添加链路" }).click();
     await expect(page.getByText("已创建通信链路：E2E DDS Link")).toBeVisible();
     await expect(network.getByRole("row", { name: /E2E DDS Link/ })).toBeVisible();
+
+    await network.getByLabel("名称").fill("E2E Archive Link");
+    await network.getByLabel("源节点").selectOption({ label: "E2E RadarModel" });
+    await network.getByLabel("目标节点").selectOption({ label: "E2E Recorder" });
+    await network.getByLabel("传输").selectOption({ label: "MQ" });
+    await network.getByLabel("Endpoint").fill("E2E/RadarArchive");
+    await network.getByRole("button", { name: "添加链路" }).click();
+    await expect(page.getByText("已创建通信链路：E2E Archive Link")).toBeVisible();
 
     await network.getByRole("button", { name: "协议绑定" }).click();
     await network.getByLabel("名称").fill("E2E RadarTrack@20Hz");
@@ -113,6 +126,13 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(flowCanvas).toContainText("E2E RadarModel");
     await expect(flowCanvas).toContainText("E2E TrackService");
     await expect(flowCanvas).toContainText("demo::radar::RadarTrack");
+    await flowCanvas.getByLabel("数据流画布视图").selectOption({ label: "全量网络" });
+    await expect(flowCanvas.getByRole("heading", { name: "全量网络" })).toBeVisible();
+    await expect(flowCanvas.getByRole("button", { name: "生产节点 E2E RadarModel", exact: true })).toHaveCount(1);
+    await expect(flowCanvas.getByRole("button", { name: "生产节点 E2E RadarModel", exact: true })).toContainText("发往 2 个节点");
+    await expect(flowCanvas.getByRole("button", { name: "消费节点 E2E TrackService", exact: true })).toHaveCount(1);
+    await expect(flowCanvas.getByRole("button", { name: "消费节点 E2E Recorder", exact: true })).toHaveCount(1);
+    await expect(flowCanvas.locator(".flow-canvas-edge")).toHaveCount(2);
     await network.getByRole("button", { name: "协议绑定" }).click();
     const bindingRow = network.getByRole("row", { name: /E2E RadarTrack@20Hz/ });
     await bindingRow.getByRole("button", { name: "删除" }).click();
