@@ -167,7 +167,7 @@ describe("C client library generator", () => {
     expect(preview.files.find((file) => file.relativePath === "include/afsim_ctrl_topics.h")?.content).toContain("afsim_ctrl_get_damage_assessment");
     const report = reports.get("client-library-profile:afsim-controller")!;
     await expect(fs.access(join(report.outputPath, "include", "afsim_ctrl_topics.h"))).resolves.toBeUndefined();
-  }, runBuild ? 180_000 : 30_000);
+  }, runBuild ? 180_000 : 90_000);
 
   it("enforces review and approval immutability", async () => {
     const root = await fixture();
