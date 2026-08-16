@@ -13,7 +13,13 @@ examples/.protocol/*
 !examples/.protocol/network/
 examples/.protocol/network/*
 !examples/.protocol/network/network.json
+!examples/josim-gateway-workspace/.protocol/
+examples/josim-gateway-workspace/.protocol/*
+!examples/josim-gateway-workspace/.protocol/network/
+examples/josim-gateway-workspace/.protocol/network/*
+!examples/josim-gateway-workspace/.protocol/network/network.json
 build*/
 CMakeUserPresets.json
 *.user
 *.log
+.*.tmp

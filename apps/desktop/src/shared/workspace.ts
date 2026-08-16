@@ -77,6 +77,17 @@ export type NetworkTransportKind = "udp" | "tcp" | "dds" | "shared-memory" | "fi
 
 export type ProtocolBindingCriticality = "low" | "normal" | "high" | "critical";
 
+export type TopicMatchMode = "exact" | "prefix";
+export type TopicWireFormat = "raw-struct" | "protovault-framed-v1";
+export type TopicOverflowPolicy = "latest" | "drop-oldest" | "drop-newest" | "reject";
+export type DataContractStatus = "draft" | "review" | "approved" | "deprecated";
+export type DataContractCompatibility = "exact" | "backward" | "forward" | "full";
+export type GatewayTopicDirection = "receive" | "publish" | "both";
+export type GatewayMode = "communication-only" | "simulation-federate";
+export type JOSimIntegrationMode = "package" | "source";
+export type ClientTransportKind = "zmq";
+export type TransportEndpointMode = "bind" | "connect";
+
 export interface WorkspaceNetworkNodeView {
   id: string;
   name: string;
@@ -117,6 +128,9 @@ export interface WorkspaceProtocolBindingView {
   linkId: string;
   linkName?: string;
   typeId: string;
+  topicId?: string;
+  topicName?: string;
+  topicPath?: string;
   protocolName?: string;
   dataName?: string;
   frequencyHz: number;
@@ -128,6 +142,145 @@ export interface WorkspaceProtocolBindingView {
   notes?: string;
 }
 
+export interface WorkspaceTopicView {
+  id: string;
+  name: string;
+  topicPath: string;
+  typeId: string;
+  semanticName: string;
+  contractVersion: string;
+  status: DataContractStatus;
+  compatibility: DataContractCompatibility;
+  owner?: string;
+  unitSystem?: string;
+  coordinateFrame?: string;
+  timeSemantics?: string;
+  publicationPeriodMs: number;
+  cacheTtlMs: number;
+  supersedesContractId?: string;
+  protocolName?: string;
+  matchMode: TopicMatchMode;
+  wireFormat: TopicWireFormat;
+  queueDepth: number;
+  overflowPolicy: TopicOverflowPolicy;
+  schemaHash?: string;
+  eligible: boolean;
+  diagnostics: string[];
+  notes?: string;
+}
+
+export interface WorkspaceGatewayTopicSelection {
+  topicId: string;
+  direction: GatewayTopicDirection;
+}
+
+export interface WorkspaceGatewayProfileView {
+  id: string;
+  name: string;
+  nodeId?: string;
+  nodeName?: string;
+  projectName: string;
+  dllName: string;
+  cppNamespace: string;
+  outputDirectory: string;
+  josimRoot: string;
+  integrationMode: JOSimIntegrationMode;
+  gatewayMode: GatewayMode;
+  subscriberName: string;
+  workerThreads: number;
+  topicSelections: WorkspaceGatewayTopicSelection[];
+  updatedAt?: string;
+}
+
+export interface WorkspaceClientLibraryProfileView {
+  id: string;
+  name: string;
+  nodeId?: string;
+  nodeName?: string;
+  projectName: string;
+  libraryName: string;
+  apiPrefix: string;
+  outputDirectory: string;
+  transport: ClientTransportKind;
+  publishEndpoint: string;
+  publishMode: TransportEndpointMode;
+  subscribeEndpoint: string;
+  subscribeMode: TransportEndpointMode;
+  ioThreads: number;
+  topicSelections: WorkspaceGatewayTopicSelection[];
+  updatedAt?: string;
+}
+
+export type ProtocolOntologyObjectKind = "data-structure" | "data-contract" | "network-node" | "network-link" | "gateway-profile" | "client-library-profile" | "transport-adapter";
+export type ProtocolOntologyRelationKind = "binds-type" | "carried-by" | "publishes" | "subscribes" | "deployed-to" | "uses-transport" | "supersedes";
+
+export interface WorkspaceProtocolOntologyObjectView {
+  id: string;
+  kind: ProtocolOntologyObjectKind;
+  name: string;
+  status?: string;
+  version?: string;
+}
+
+export interface WorkspaceProtocolOntologyRelationView {
+  id: string;
+  kind: ProtocolOntologyRelationKind;
+  fromId: string;
+  toId: string;
+}
+
+export interface WorkspaceProtocolOntologyView {
+  objects: WorkspaceProtocolOntologyObjectView[];
+  relations: WorkspaceProtocolOntologyRelationView[];
+}
+
+export type ProjectTopologyParticipantKind = "josim-gateway" | "c-client";
+
+export interface WorkspaceProjectTopologyParticipantView {
+  id: string;
+  profileId: string;
+  kind: ProjectTopologyParticipantKind;
+  name: string;
+  projectName: string;
+  transport: string;
+  publishEndpoint?: string;
+  subscribeEndpoint?: string;
+  publishTopicIds: string[];
+  subscribeTopicIds: string[];
+}
+
+export interface WorkspaceProjectTopologyFlowView {
+  id: string;
+  contractId: string;
+  contractName: string;
+  topicPath: string;
+  typeId: string;
+  typeName?: string;
+  publisherProjectId: string;
+  publisherProjectName: string;
+  subscriberProjectId: string;
+  subscriberProjectName: string;
+  transport: string;
+  publicationPeriodMs: number;
+  payloadSize?: number;
+  estimatedBandwidthBps: number;
+  requiresBridge: boolean;
+}
+
+export interface WorkspaceProjectTopologyIssueView {
+  id: string;
+  kind: "no-project" | "no-publisher" | "no-subscriber" | "transport-bridge";
+  message: string;
+  contractId?: string;
+  projectIds: string[];
+}
+
+export interface WorkspaceProjectTopologyView {
+  participants: WorkspaceProjectTopologyParticipantView[];
+  flows: WorkspaceProjectTopologyFlowView[];
+  issues: WorkspaceProjectTopologyIssueView[];
+}
+
 export interface WorkspaceFlowView {
   id: string;
   name: string;
@@ -137,11 +290,16 @@ export interface WorkspaceFlowView {
 }
 
 export interface WorkspaceNetworkMapView {
-  schemaVersion: 1;
+  schemaVersion: 2;
   nodes: WorkspaceNetworkNodeView[];
   links: WorkspaceNetworkLinkView[];
   bindings: WorkspaceProtocolBindingView[];
+  topics: WorkspaceTopicView[];
+  gatewayProfiles: WorkspaceGatewayProfileView[];
+  clientLibraryProfiles: WorkspaceClientLibraryProfileView[];
   views: WorkspaceFlowView[];
+  projectTopology: WorkspaceProjectTopologyView;
+  ontology?: WorkspaceProtocolOntologyView;
   updatedAt?: string;
 }
 
@@ -521,6 +679,7 @@ export interface CreateProtocolBindingInput {
   name: string;
   linkId: string;
   typeId: string;
+  topicId?: string;
   dataName?: string;
   frequencyHz?: number;
   batchSize?: number;
@@ -537,6 +696,126 @@ export interface DeleteProtocolBindingInput {
   workspaceRoot: string;
   bindingId: string;
 }
+
+export interface CreateTopicInput {
+  workspaceRoot: string;
+  name: string;
+  topicPath: string;
+  typeId: string;
+  semanticName?: string;
+  contractVersion?: string;
+  status?: DataContractStatus;
+  compatibility?: DataContractCompatibility;
+  owner?: string;
+  unitSystem?: string;
+  coordinateFrame?: string;
+  timeSemantics?: string;
+  publicationPeriodMs?: number;
+  cacheTtlMs?: number;
+  supersedesContractId?: string;
+  matchMode?: TopicMatchMode;
+  wireFormat?: TopicWireFormat;
+  queueDepth?: number;
+  overflowPolicy?: TopicOverflowPolicy;
+  notes?: string;
+}
+
+export interface UpdateTopicInput extends CreateTopicInput {
+  topicId: string;
+}
+
+export interface DeleteTopicInput {
+  workspaceRoot: string;
+  topicId: string;
+}
+
+export interface CreateGatewayProfileInput {
+  workspaceRoot: string;
+  name: string;
+  nodeId?: string;
+  projectName: string;
+  dllName: string;
+  cppNamespace: string;
+  outputDirectory: string;
+  josimRoot: string;
+  integrationMode?: JOSimIntegrationMode;
+  gatewayMode?: GatewayMode;
+  subscriberName: string;
+  workerThreads?: number;
+  topicSelections: WorkspaceGatewayTopicSelection[];
+}
+
+export interface UpdateGatewayProfileInput extends CreateGatewayProfileInput {
+  profileId: string;
+}
+
+export interface DeleteGatewayProfileInput {
+  workspaceRoot: string;
+  profileId: string;
+}
+
+export interface GenerateJosimGatewayProjectInput {
+  workspaceRoot: string;
+  profileId: string;
+}
+
+export interface CreateClientLibraryProfileInput {
+  workspaceRoot: string;
+  name: string;
+  nodeId?: string;
+  projectName: string;
+  libraryName: string;
+  apiPrefix: string;
+  outputDirectory: string;
+  transport?: ClientTransportKind;
+  publishEndpoint: string;
+  publishMode?: TransportEndpointMode;
+  subscribeEndpoint: string;
+  subscribeMode?: TransportEndpointMode;
+  ioThreads?: number;
+  topicSelections: WorkspaceGatewayTopicSelection[];
+}
+
+export interface UpdateClientLibraryProfileInput extends CreateClientLibraryProfileInput {
+  profileId: string;
+}
+
+export interface DeleteClientLibraryProfileInput {
+  workspaceRoot: string;
+  profileId: string;
+}
+
+export interface GenerateClientLibraryProjectInput {
+  workspaceRoot: string;
+  profileId: string;
+}
+
+export interface GatewayGenerationFile {
+  relativePath: string;
+  ownership: "generated" | "user";
+  content: string;
+}
+
+export interface GatewayGenerationPreview {
+  profileId: string;
+  projectName: string;
+  outputPath: string;
+  ready: boolean;
+  diagnostics: Array<{ severity: "error" | "warning" | "info"; message: string }>;
+  files: GatewayGenerationFile[];
+  selectedTopicCount: number;
+  receiveTopicCount: number;
+  publishTopicCount: number;
+}
+
+export interface GeneratedGatewayProjectReport extends GatewayGenerationPreview {
+  generatedAt: string;
+  writtenFiles: string[];
+  preservedUserFiles: string[];
+}
+
+export type ClientLibraryGenerationPreview = GatewayGenerationPreview;
+export type GeneratedClientLibraryProjectReport = GeneratedGatewayProjectReport;
 
 export interface CreateNetworkFlowViewInput {
   workspaceRoot: string;

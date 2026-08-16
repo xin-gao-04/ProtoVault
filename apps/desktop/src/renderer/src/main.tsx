@@ -2,6 +2,9 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import type {
   GeneratedDocumentReport,
+  ClientLibraryGenerationPreview,
+  GatewayGenerationPreview,
+  GatewayTopicDirection,
   GitBranchInfo,
   GitCommitGraphEntry,
   GitDiffSide,
@@ -12,12 +15,19 @@ import type {
   NetworkNodeKind,
   NetworkTransportKind,
   ProtocolBindingCriticality,
+  DataContractStatus,
+  DataContractCompatibility,
   ProtocolBaselineSummary,
+  TopicMatchMode,
+  TopicOverflowPolicy,
+  TopicWireFormat,
   SemanticDiffReport,
   WorkspaceNetworkLinkView,
   WorkspaceNetworkNodeView,
   WorkspaceProtocolBindingView,
-  WorkspaceFlowView,
+  WorkspaceTopicView,
+  WorkspaceGatewayProfileView,
+  WorkspaceClientLibraryProfileView,
   WorkspaceEnumValueView,
   WorkspaceExternalChange,
   WorkspaceFieldView,
@@ -30,8 +40,8 @@ import type {
 } from "../../shared/workspace";
 import { APP_THEMES, graphThemeForAppTheme, type AppThemeId, type GraphThemePreset } from "./themes";
 import { protocolGraphMotionPolicy, shouldSettleProtocolGraph } from "./graph-motion";
-import { deriveFlowCanvasLayout } from "./flow-canvas-layout";
 import { ProblemsPanel } from "./components/ProblemsPanel";
+import { responsiveLayoutProfile, type ResponsiveLayoutProfile } from "./responsive-layout";
 import "./styles.css";
 
 const AssistantView = React.lazy(() => import("./components/AssistantView"));
@@ -53,16 +63,18 @@ type DirtyStructuralEdit =
   | { kind: "field"; typeId: string; fieldId: string; fieldName: string; fieldType: string; fieldInitializer: string; savedFieldName: string; savedFieldType: string; savedFieldInitializer: string }
   | { kind: "enum-value"; typeId: string; valueId: string; valueName: string; valueNumber: string; savedValueName: string; savedValueNumber: string };
 type CopiedFieldTemplate = { fieldType: string; fieldName: string; initializer?: string; note?: string };
-type CenterViewMode = "workspace" | "graph" | "network" | "git" | "manual";
-type NetworkTabMode = "nodes" | "links" | "bindings" | "flows" | "flow-canvas";
+type CenterViewMode = "workspace" | "graph" | "network" | "josim" | "git" | "manual";
+type TopicStudioMode = "contracts" | "codegen" | "library";
 type NavigationSnapshot = {
   centerViewMode: CenterViewMode;
   activeTabId: string | null;
   selectedFilePath: string | null;
   selectedTypeId: string | null;
   selectedMemberId: string | null;
-  networkMode: NetworkTabMode;
-  networkSelectedFlowViewId: string;
+  topicStudioMode: TopicStudioMode;
+  topicId: string | null;
+  gatewayProfileId: string | null;
+  clientLibraryProfileId: string | null;
   graphSelectedNodeId: string | null;
 };
 type WorkspaceReportState =
@@ -120,7 +132,6 @@ type WorkspaceLayoutPreferences = {
   inspectorCollapsed: boolean;
   toolbarCollapsed: boolean;
 };
-
 const SUPPORTED_BASE_FIELD_TYPES = [
   "std::int8_t",
   "std::uint8_t",
@@ -153,6 +164,26 @@ const SUPPORTED_BASE_FIELD_TYPES = [
 ];
 const MAX_NAVIGATION_HISTORY = 80;
 const LAYOUT_STORAGE_KEY = "protovault:workspace-layout";
+
+function useResponsiveLayoutProfile(): ResponsiveLayoutProfile {
+  const [profile, setProfile] = React.useState(() => responsiveLayoutProfile(window.innerWidth, window.innerHeight));
+  React.useEffect(() => {
+    let frame = 0;
+    const update = (): void => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const next = responsiveLayoutProfile(window.innerWidth, window.innerHeight);
+        setProfile((current) => current.width === next.width && current.height === next.height ? current : next);
+      });
+    };
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.cancelAnimationFrame(frame);
+    };
+  }, []);
+  return profile;
+}
 
 function readWorkspaceLayoutPreferences(): WorkspaceLayoutPreferences {
   const fallback: WorkspaceLayoutPreferences = {
@@ -197,8 +228,9 @@ function navigationSnapshotEquals(a: NavigationSnapshot | null, b: NavigationSna
     && a.selectedFilePath === b.selectedFilePath
     && a.selectedTypeId === b.selectedTypeId
     && a.selectedMemberId === b.selectedMemberId
-    && a.networkMode === b.networkMode
-    && a.networkSelectedFlowViewId === b.networkSelectedFlowViewId
+    && a.topicStudioMode === b.topicStudioMode
+    && a.topicId === b.topicId
+    && a.gatewayProfileId === b.gatewayProfileId
     && a.graphSelectedNodeId === b.graphSelectedNodeId;
 }
 
@@ -218,6 +250,7 @@ function useEventCallback<TArgs extends unknown[], TResult>(callback: (...args: 
 
 function App(): React.JSX.Element {
   const initialLayoutPreferences = React.useRef(readWorkspaceLayoutPreferences()).current;
+  const responsiveLayout = useResponsiveLayoutProfile();
   const [health, setHealth] = React.useState("正在连接本地协议服务…");
   const [workspace, setWorkspace] = React.useState<WorkspaceView | null>(null);
   const [gitStatus, setGitStatus] = React.useState<GitWorkspaceStatus | null>(null);
@@ -237,6 +270,7 @@ function App(): React.JSX.Element {
   const [navigatorCollapsed, setNavigatorCollapsed] = React.useState(initialLayoutPreferences.navigatorCollapsed);
   const [inspectorCollapsed, setInspectorCollapsed] = React.useState(initialLayoutPreferences.inspectorCollapsed);
   const [toolbarCollapsed, setToolbarCollapsed] = React.useState(initialLayoutPreferences.toolbarCollapsed);
+  const [responsivePaneOverride, setResponsivePaneOverride] = React.useState<{ navigator: boolean | null; inspector: boolean | null }>({ navigator: null, inspector: null });
   const [uiNotice, setUiNotice] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -278,8 +312,14 @@ function App(): React.JSX.Element {
   const [workspaceReport, setWorkspaceReport] = React.useState<WorkspaceReportState | null>(null);
   const [externalChange, setExternalChange] = React.useState<WorkspaceExternalChange | null>(null);
   const [centerViewMode, setCenterViewMode] = React.useState<CenterViewMode>("workspace");
-  const [networkMode, setNetworkMode] = React.useState<NetworkTabMode>("nodes");
-  const [networkSelectedFlowViewId, setNetworkSelectedFlowViewId] = React.useState("derived:all");
+  const [topicStudioMode, setTopicStudioMode] = React.useState<TopicStudioMode>("contracts");
+  const [selectedTopicId, setSelectedTopicId] = React.useState<string | null>(null);
+  const [topicDraftSeed, setTopicDraftSeed] = React.useState<TopicFormState | null>(null);
+  const [topicContractDirty, setTopicContractDirty] = React.useState(false);
+  const [selectedGatewayProfileId, setSelectedGatewayProfileId] = React.useState<string | null>(null);
+  const [gatewayProfileDirty, setGatewayProfileDirty] = React.useState(false);
+  const [selectedClientLibraryProfileId, setSelectedClientLibraryProfileId] = React.useState<string | null>(null);
+  const [clientLibraryProfileDirty, setClientLibraryProfileDirty] = React.useState(false);
   const [navigationAvailability, setNavigationAvailability] = React.useState({ canGoBack: false, canGoForward: false });
   const navigationBackStackRef = React.useRef<NavigationSnapshot[]>([]);
   const navigationForwardStackRef = React.useRef<NavigationSnapshot[]>([]);
@@ -289,6 +329,11 @@ function App(): React.JSX.Element {
   const confirmResolverRef = React.useRef<((value: boolean) => void) | null>(null);
   const promptResolverRef = React.useRef<((value: string | null) => void) | null>(null);
   const [graphInspectorState, setGraphInspectorState] = React.useState<{ graph: { nodes: ProtocolGraphNode[]; edges: ProtocolGraphEdge[] }; selectedNodeId: string | null } | null>(null);
+  const responsiveCollapseKey = `${responsiveLayout.autoCollapseNavigator}:${responsiveLayout.autoCollapseInspector}`;
+  const effectiveNavigatorCollapsed = responsivePaneOverride.navigator ?? (navigatorCollapsed || responsiveLayout.autoCollapseNavigator);
+  const effectiveInspectorCollapsed = responsivePaneOverride.inspector ?? (inspectorCollapsed || responsiveLayout.autoCollapseInspector);
+  const effectiveNavigatorWidth = Math.min(navigatorWidth, responsiveLayout.navigatorMaxWidth);
+  const effectiveInspectorWidth = Math.min(inspectorWidth, responsiveLayout.inspectorMaxWidth);
   const selectedType = workspace?.types.find((type) => type.id === selectedTypeId);
   const selectedFile = workspace?.files.find((file) => file.path === selectedFilePath);
   const activeWorkspaceTab = tabs.find((tab) => tab.id === activeTabId) ?? (previewTab?.id === activeTabId ? previewTab : null);
@@ -338,10 +383,12 @@ function App(): React.JSX.Element {
     selectedFilePath,
     selectedTypeId,
     selectedMemberId,
-    networkMode,
-    networkSelectedFlowViewId,
+    topicStudioMode,
+    topicId: selectedTopicId,
+    gatewayProfileId: selectedGatewayProfileId,
+    clientLibraryProfileId: selectedClientLibraryProfileId,
     graphSelectedNodeId: graphInspectorState?.selectedNodeId ?? null
-  }), [activeTabId, centerViewMode, graphInspectorState?.selectedNodeId, networkMode, networkSelectedFlowViewId, selectedFilePath, selectedMemberId, selectedTypeId]);
+  }), [activeTabId, centerViewMode, graphInspectorState?.selectedNodeId, selectedClientLibraryProfileId, selectedFilePath, selectedGatewayProfileId, selectedMemberId, selectedTopicId, selectedTypeId, topicStudioMode]);
 
   const applyWorkspaceResult = React.useCallback((result: WorkspaceView, options?: {
     selectFileRelativePath?: string;
@@ -361,6 +408,10 @@ function App(): React.JSX.Element {
       : null;
 
     setWorkspace(result);
+    setTopicDraftSeed(null);
+    setSelectedTopicId(result.network.topics[0]?.id ?? null);
+    setSelectedGatewayProfileId(result.network.gatewayProfiles[0]?.id ?? null);
+    setSelectedClientLibraryProfileId(result.network.clientLibraryProfiles[0]?.id ?? null);
     setExternalChange(null);
     setSourceDrafts((current) => {
       const filesByPath = new Map(result.files.map((file) => [file.path, file]));
@@ -379,8 +430,7 @@ function App(): React.JSX.Element {
     setActiveTabId(nextActiveTab?.id ?? null);
     if (options?.resetNavigationHistory) {
       setCenterViewMode("workspace");
-      setNetworkMode("nodes");
-      setNetworkSelectedFlowViewId("derived:all");
+      setTopicStudioMode("contracts");
       setWorkspaceReport(null);
       setActiveAction(null);
       navigationBackStackRef.current = [];
@@ -395,6 +445,15 @@ function App(): React.JSX.Element {
     setWorkspace(result);
     setExternalChange(null);
     setTabs((current) => reconcileTabs(current, result));
+    setSelectedTopicId((current) => current && result.network.topics.some((topic) => topic.id === current)
+      ? current
+      : result.network.topics[0]?.id ?? null);
+    setSelectedGatewayProfileId((current) => current && result.network.gatewayProfiles.some((profile) => profile.id === current)
+      ? current
+      : result.network.gatewayProfiles[0]?.id ?? null);
+    setSelectedClientLibraryProfileId((current) => current && result.network.clientLibraryProfiles.some((profile) => profile.id === current)
+      ? current
+      : result.network.clientLibraryProfiles[0]?.id ?? null);
   }, []);
 
   const handleGraphContextChange = React.useCallback((graph: { nodes: ProtocolGraphNode[]; edges: ProtocolGraphEdge[] }, selectedNodeId: string | null): void => {
@@ -413,8 +472,10 @@ function App(): React.JSX.Element {
 
   function applyNavigationSnapshot(snapshot: NavigationSnapshot): void {
     setCenterViewMode(snapshot.centerViewMode);
-    setNetworkMode(snapshot.networkMode);
-    setNetworkSelectedFlowViewId(snapshot.networkSelectedFlowViewId);
+    setTopicStudioMode(snapshot.topicStudioMode);
+    setSelectedTopicId(snapshot.topicId);
+    setSelectedGatewayProfileId(snapshot.gatewayProfileId);
+    setSelectedClientLibraryProfileId(snapshot.clientLibraryProfileId);
     setActiveTabId(snapshot.activeTabId);
     setSelectedFilePath(snapshot.selectedFilePath);
     setSelectedTypeId(snapshot.selectedTypeId);
@@ -436,7 +497,46 @@ function App(): React.JSX.Element {
       setUiNotice(direction === "back" ? "没有更早的操作界面" : "没有更后的操作界面");
       return;
     }
-    if (!(await ensureCanNavigateToTab(target.activeTabId ?? ""))) return;
+    const leavesTopicDraft = centerViewMode === "josim"
+      && topicStudioMode === "contracts"
+      && topicContractDirty
+      && (target.centerViewMode !== "josim" || target.topicStudioMode !== "contracts" || target.topicId !== selectedTopicId);
+    if (leavesTopicDraft) {
+      const discard = await requestConfirm({
+        title: "Topic 契约尚未保存",
+        message: `${direction === "back" ? "后退" : "前进"}会离开当前 Topic 草稿。`,
+        detail: "可以取消并按 Ctrl+S 保存，或放弃修改继续导航。",
+        confirmLabel: direction === "back" ? "放弃并后退" : "放弃并前进",
+        danger: true
+      });
+      if (!discard) return;
+      setTopicContractDirty(false);
+    }
+    const leavesGatewayDraft = centerViewMode === "josim"
+      && topicStudioMode === "codegen"
+      && gatewayProfileDirty
+      && (target.centerViewMode !== "josim" || target.topicStudioMode !== "codegen" || target.gatewayProfileId !== selectedGatewayProfileId);
+    if (leavesGatewayDraft) {
+      const discard = await requestConfirm({
+        title: "Gateway Profile 尚未保存",
+        message: `${direction === "back" ? "后退" : "前进"}会离开当前生成配置草稿。`,
+        detail: "可以取消并按 Ctrl+S 保存，或放弃修改继续导航。",
+        confirmLabel: direction === "back" ? "放弃并后退" : "放弃并前进",
+        danger: true
+      });
+      if (!discard) return;
+      setGatewayProfileDirty(false);
+    }
+    const leavesClientLibraryDraft = centerViewMode === "josim"
+      && topicStudioMode === "library"
+      && clientLibraryProfileDirty
+      && (target.centerViewMode !== "josim" || target.topicStudioMode !== "library" || target.clientLibraryProfileId !== selectedClientLibraryProfileId);
+    if (leavesClientLibraryDraft) {
+      const discard = await requestConfirm({ title: "C Client Profile 尚未保存", message: "历史导航会丢弃当前 C 客户端库配置。", confirmLabel: "放弃并导航", danger: true });
+      if (!discard) return;
+      setClientLibraryProfileDirty(false);
+    }
+    if (!(await ensureCanNavigateToTab(target.activeTabId ?? "", { skipTopicStudioCheck: leavesTopicDraft || leavesGatewayDraft }))) return;
     const current = currentNavigationSnapshotRef.current ?? currentNavigationSnapshot;
     if (direction === "back") {
       navigationBackStackRef.current = sourceStack.slice(0, -1);
@@ -608,6 +708,10 @@ function App(): React.JSX.Element {
     };
     window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(preferences));
   }, [inspectorCollapsed, inspectorWidth, navigatorCollapsed, navigatorWidth, toolbarCollapsed]);
+
+  React.useEffect(() => {
+    setResponsivePaneOverride({ navigator: null, inspector: null });
+  }, [responsiveCollapseKey]);
 
   React.useEffect(() => {
     currentNavigationSnapshotRef.current = currentNavigationSnapshot;
@@ -786,6 +890,174 @@ function App(): React.JSX.Element {
       confirmResolverRef.current = resolve;
       setConfirmDialog(dialog);
     });
+  }
+
+  async function switchTopicStudioMode(nextMode: TopicStudioMode): Promise<void> {
+    if (nextMode === topicStudioMode) return;
+    if (topicStudioMode === "contracts" && topicContractDirty) {
+      const discard = await requestConfirm({
+        title: "Topic 契约尚未保存",
+        message: "当前 Topic 表单包含未保存的修改。",
+        detail: "可以取消切换并按 Ctrl+S 保存，或放弃修改进入项目生成。",
+        confirmLabel: "放弃并切换",
+        danger: true
+      });
+      if (!discard) return;
+      setTopicContractDirty(false);
+    }
+    if (topicStudioMode === "codegen" && gatewayProfileDirty) {
+      const discard = await requestConfirm({
+        title: "Gateway Profile 尚未保存",
+        message: "当前项目生成配置包含未保存的修改。",
+        detail: "可以取消切换并按 Ctrl+S 保存，或放弃修改进入 Topic 契约。",
+        confirmLabel: "放弃并切换",
+        danger: true
+      });
+      if (!discard) return;
+      setGatewayProfileDirty(false);
+    }
+    if (topicStudioMode === "library" && clientLibraryProfileDirty) {
+      const discard = await requestConfirm({
+        title: "C Client Profile 尚未保存",
+        message: "当前 C 客户端库配置包含未保存的修改。",
+        detail: "可以取消切换并按 Ctrl+S 保存，或放弃修改切换模块。",
+        confirmLabel: "放弃并切换",
+        danger: true
+      });
+      if (!discard) return;
+      setClientLibraryProfileDirty(false);
+    }
+    setTopicStudioMode(nextMode);
+  }
+
+  async function selectTopicStudioTopic(topicId: string): Promise<void> {
+    if (topicId === selectedTopicId) return;
+    if (topicContractDirty) {
+      const discard = await requestConfirm({
+        title: "Topic 契约尚未保存",
+        message: "切换 Topic 会丢弃当前表单修改。",
+        detail: "可以取消并按 Ctrl+S 保存当前 Topic。",
+        confirmLabel: "放弃并切换",
+        danger: true
+      });
+      if (!discard) return;
+    }
+    setTopicContractDirty(false);
+    setTopicDraftSeed(null);
+    setSelectedTopicId(topicId);
+    setTopicStudioMode("contracts");
+  }
+
+  async function startTopicContractDraft(seed: TopicFormState | null = null): Promise<void> {
+    if (topicContractDirty) {
+      const discard = await requestConfirm({
+        title: "Topic 契约尚未保存",
+        message: "新建 Topic 会丢弃当前表单修改。",
+        detail: "可以取消并按 Ctrl+S 保存当前 Topic。",
+        confirmLabel: "放弃并新建",
+        danger: true
+      });
+      if (!discard) return;
+    }
+    setTopicContractDirty(false);
+    setTopicDraftSeed(seed);
+    setSelectedTopicId(`draft:topic:${Date.now()}`);
+    setTopicStudioMode("contracts");
+    setActiveAction(null);
+    setWorkspaceReport(null);
+    setCenterViewMode("josim");
+    setUiNotice(seed ? "已从数据结构创建 Topic 契约草稿，请确认路径和传输配置。" : "已创建 Topic 契约草稿，请绑定数据结构后保存。");
+  }
+
+  async function selectGatewayProfile(profileId: string): Promise<void> {
+    if (profileId === selectedGatewayProfileId) return;
+    if (gatewayProfileDirty) {
+      const discard = await requestConfirm({
+        title: "Gateway Profile 尚未保存",
+        message: "切换生成配置会丢弃当前修改。",
+        detail: "可以取消并按 Ctrl+S 保存当前 Profile。",
+        confirmLabel: "放弃并切换",
+        danger: true
+      });
+      if (!discard) return;
+    }
+    setGatewayProfileDirty(false);
+    setSelectedGatewayProfileId(profileId);
+    setTopicStudioMode("codegen");
+  }
+
+  async function startGatewayProfileDraft(): Promise<void> {
+    if (gatewayProfileDirty) {
+      const discard = await requestConfirm({
+        title: "Gateway Profile 尚未保存",
+        message: "新建生成配置会丢弃当前修改。",
+        detail: "可以取消并按 Ctrl+S 保存当前 Profile。",
+        confirmLabel: "放弃并新建",
+        danger: true
+      });
+      if (!discard) return;
+    }
+    setGatewayProfileDirty(false);
+    setSelectedGatewayProfileId(`draft:${Date.now()}`);
+    setTopicStudioMode("codegen");
+    setUiNotice("已切换到新的 Gateway Profile 草稿，请填写配置后保存。");
+  }
+
+  async function selectClientLibraryProfile(profileId: string): Promise<void> {
+    if (profileId === selectedClientLibraryProfileId) return;
+    if (clientLibraryProfileDirty) {
+      const discard = await requestConfirm({ title: "C Client Profile 尚未保存", message: "切换生成配置会丢弃当前修改。", detail: "可以取消并按 Ctrl+S 保存当前 Profile。", confirmLabel: "放弃并切换", danger: true });
+      if (!discard) return;
+    }
+    setClientLibraryProfileDirty(false);
+    setSelectedClientLibraryProfileId(profileId);
+    setTopicStudioMode("library");
+  }
+
+  async function startClientLibraryProfileDraft(): Promise<void> {
+    if (clientLibraryProfileDirty) {
+      const discard = await requestConfirm({ title: "C Client Profile 尚未保存", message: "新建配置会丢弃当前修改。", detail: "可以取消并按 Ctrl+S 保存当前 Profile。", confirmLabel: "放弃并新建", danger: true });
+      if (!discard) return;
+    }
+    setClientLibraryProfileDirty(false);
+    setSelectedClientLibraryProfileId(`draft:client:${Date.now()}`);
+    setTopicStudioMode("library");
+    setUiNotice("已创建 C Client Library Profile 草稿，请配置端点与 DataContract。" );
+  }
+
+  async function switchPrimaryView(nextMode: CenterViewMode): Promise<boolean> {
+    if (nextMode === centerViewMode) return true;
+    if (centerViewMode === "josim" && topicStudioMode === "contracts" && topicContractDirty) {
+      const discard = await requestConfirm({
+        title: "Topic 契约尚未保存",
+        message: "离开 Topic 工程会丢弃当前表单修改。",
+        detail: "可以取消并按 Ctrl+S 保存，或放弃修改后离开。",
+        confirmLabel: "放弃并离开",
+        danger: true
+      });
+      if (!discard) return false;
+      setTopicContractDirty(false);
+    }
+    if (centerViewMode === "josim" && topicStudioMode === "codegen" && gatewayProfileDirty) {
+      const discard = await requestConfirm({
+        title: "Gateway Profile 尚未保存",
+        message: "离开 Topic 工程会丢弃当前生成配置修改。",
+        detail: "可以取消并按 Ctrl+S 保存，或放弃修改后离开。",
+        confirmLabel: "放弃并离开",
+        danger: true
+      });
+      if (!discard) return false;
+      setGatewayProfileDirty(false);
+    }
+    if (centerViewMode === "josim" && topicStudioMode === "library" && clientLibraryProfileDirty) {
+      const discard = await requestConfirm({ title: "C Client Profile 尚未保存", message: "离开 Topic 工程会丢弃当前 C 客户端库配置。", confirmLabel: "放弃并离开", danger: true });
+      if (!discard) return false;
+      setClientLibraryProfileDirty(false);
+    }
+    setActiveAction(null);
+    setWorkspaceReport(null);
+    setCenterViewMode(nextMode);
+    return true;
   }
 
   function resolveConfirmDialog(value: boolean): void {
@@ -1915,7 +2187,34 @@ function App(): React.JSX.Element {
     }
   }
 
-  async function ensureCanNavigateToTab(nextTabId: string): Promise<boolean> {
+  async function ensureCanNavigateToTab(nextTabId: string, options?: { skipTopicStudioCheck?: boolean }): Promise<boolean> {
+    if (!options?.skipTopicStudioCheck && centerViewMode === "josim" && topicStudioMode === "contracts" && topicContractDirty) {
+      const discard = await requestConfirm({
+        title: "Topic 契约尚未保存",
+        message: "打开其他标签页会离开当前 Topic 草稿。",
+        detail: "可以取消并按 Ctrl+S 保存，或放弃 Topic 修改后打开标签页。",
+        confirmLabel: "放弃并打开",
+        danger: true
+      });
+      if (!discard) return false;
+      setTopicContractDirty(false);
+    }
+    if (!options?.skipTopicStudioCheck && centerViewMode === "josim" && topicStudioMode === "codegen" && gatewayProfileDirty) {
+      const discard = await requestConfirm({
+        title: "Gateway Profile 尚未保存",
+        message: "打开其他标签页会离开当前生成配置草稿。",
+        detail: "可以取消并按 Ctrl+S 保存，或放弃 Profile 修改后打开标签页。",
+        confirmLabel: "放弃并打开",
+        danger: true
+      });
+      if (!discard) return false;
+      setGatewayProfileDirty(false);
+    }
+    if (!options?.skipTopicStudioCheck && centerViewMode === "josim" && topicStudioMode === "library" && clientLibraryProfileDirty) {
+      const discard = await requestConfirm({ title: "C Client Profile 尚未保存", message: "打开其他标签页会离开当前 C 客户端库配置。", confirmLabel: "放弃并打开", danger: true });
+      if (!discard) return false;
+      setClientLibraryProfileDirty(false);
+    }
     if (!activeTabHasDirtyChanges(nextTabId)) return true;
     const shouldSave = await requestConfirm({
       title: "保存当前标签页？",
@@ -2159,17 +2458,36 @@ function App(): React.JSX.Element {
     setUiNotice("协议树已折叠");
   }
 
+  function togglePane(kind: "navigator" | "inspector"): void {
+    if (kind === "navigator") {
+      if (responsiveLayout.autoCollapseNavigator || responsivePaneOverride.navigator !== null) {
+        setResponsivePaneOverride((current) => ({ ...current, navigator: !effectiveNavigatorCollapsed }));
+      } else {
+        setNavigatorCollapsed((value) => !value);
+      }
+      return;
+    }
+    if (responsiveLayout.autoCollapseInspector || responsivePaneOverride.inspector !== null) {
+      setResponsivePaneOverride((current) => ({ ...current, inspector: !effectiveInspectorCollapsed }));
+    } else {
+      setInspectorCollapsed((value) => !value);
+    }
+  }
+
   function startResize(kind: "navigator" | "inspector", event: React.PointerEvent<HTMLDivElement>): void {
     event.preventDefault();
     const startX = event.clientX;
-    const startNavigatorWidth = navigatorWidth;
-    const startInspectorWidth = inspectorWidth;
+    // Start from the width actually rendered in this viewport tier. Persisted
+    // widths may be wider than the current tier cap; using them would make the
+    // first drag appear unresponsive until the pointer crossed that hidden gap.
+    const startNavigatorWidth = effectiveNavigatorWidth;
+    const startInspectorWidth = effectiveInspectorWidth;
 
     function move(pointerEvent: PointerEvent): void {
       if (kind === "navigator") {
-        setNavigatorWidth(clamp(startNavigatorWidth + pointerEvent.clientX - startX, 280, 560));
+        setNavigatorWidth(clamp(startNavigatorWidth + pointerEvent.clientX - startX, 280, responsiveLayout.navigatorMaxWidth));
       } else {
-        setInspectorWidth(clamp(startInspectorWidth + startX - pointerEvent.clientX, 220, 460));
+        setInspectorWidth(clamp(startInspectorWidth + startX - pointerEvent.clientX, 220, responsiveLayout.inspectorMaxWidth));
       }
     }
 
@@ -2188,40 +2506,45 @@ function App(): React.JSX.Element {
     <main
       className={[
         "shell",
-        navigatorCollapsed ? "navigator-collapsed" : "",
-        inspectorCollapsed ? "inspector-collapsed" : "",
+        `layout-${responsiveLayout.tier}`,
+        responsiveLayout.short ? "layout-short" : "",
+        effectiveNavigatorCollapsed ? "navigator-collapsed" : "",
+        effectiveInspectorCollapsed ? "inspector-collapsed" : "",
         toolbarCollapsed ? "toolbar-collapsed" : ""
       ].filter(Boolean).join(" ")}
-      style={{ gridTemplateColumns: `56px ${navigatorCollapsed ? 0 : navigatorWidth}px ${navigatorCollapsed ? 0 : 6}px minmax(420px, 1fr) ${inspectorCollapsed ? 0 : 6}px ${inspectorCollapsed ? 0 : inspectorWidth}px` }}
+      data-layout-tier={responsiveLayout.tier}
+      data-viewport={`${responsiveLayout.width}x${responsiveLayout.height}`}
+      style={{ gridTemplateColumns: `56px ${effectiveNavigatorCollapsed ? 0 : effectiveNavigatorWidth}px ${effectiveNavigatorCollapsed ? 0 : 6}px minmax(0, 1fr) ${effectiveInspectorCollapsed ? 0 : 6}px ${effectiveInspectorCollapsed ? 0 : effectiveInspectorWidth}px` }}
     >
       <button
         className="pane-toggle pane-toggle-left"
-        style={{ left: navigatorCollapsed ? 56 : 56 + navigatorWidth + 6 }}
-        aria-label={navigatorCollapsed ? "展开左侧树图" : "隐藏左侧树图"}
-        title={navigatorCollapsed ? "展开左侧树图" : "隐藏左侧树图"}
-        onClick={() => setNavigatorCollapsed((value) => !value)}
+        style={{ left: effectiveNavigatorCollapsed ? 56 : 56 + effectiveNavigatorWidth + 6 }}
+        aria-label={effectiveNavigatorCollapsed ? "展开左侧树图" : "隐藏左侧树图"}
+        title={effectiveNavigatorCollapsed && responsiveLayout.autoCollapseNavigator ? "展开左侧树图（当前窗口已自动收起）" : effectiveNavigatorCollapsed ? "展开左侧树图" : "隐藏左侧树图"}
+        onClick={() => togglePane("navigator")}
       >
-        {navigatorCollapsed ? "›" : "‹"}
+        {effectiveNavigatorCollapsed ? "›" : "‹"}
       </button>
       <button
         className="pane-toggle pane-toggle-right"
-        style={{ right: inspectorCollapsed ? 0 : inspectorWidth + 6 }}
-        aria-label={inspectorCollapsed ? "展开右侧属性栏" : "隐藏右侧属性栏"}
-        title={inspectorCollapsed ? "展开右侧属性栏" : "隐藏右侧属性栏"}
-        onClick={() => setInspectorCollapsed((value) => !value)}
+        style={{ right: effectiveInspectorCollapsed ? 0 : effectiveInspectorWidth + 6 }}
+        aria-label={effectiveInspectorCollapsed ? "展开右侧属性栏" : "隐藏右侧属性栏"}
+        title={effectiveInspectorCollapsed && responsiveLayout.autoCollapseInspector ? "展开右侧属性栏（当前窗口已自动收起）" : effectiveInspectorCollapsed ? "展开右侧属性栏" : "隐藏右侧属性栏"}
+        onClick={() => togglePane("inspector")}
       >
-        {inspectorCollapsed ? "‹" : "›"}
+        {effectiveInspectorCollapsed ? "‹" : "›"}
       </button>
       <aside className="rail">
         <div className="mark" aria-hidden="true"><span>PV</span></div>
-        <button className={centerViewMode === "workspace" ? "active" : ""} aria-label="协议工作区" title="协议工作区" onClick={() => setCenterViewMode("workspace")}>◇</button>
-        <button className={centerViewMode === "graph" ? "active" : ""} aria-label="关系图谱" title="关系图谱" disabled={!workspace} onClick={() => { setActiveAction(null); setWorkspaceReport(null); setCenterViewMode("graph"); }}>⌬</button>
-        <button className={centerViewMode === "network" ? "active" : ""} aria-label="网络地图" title="网络地图" disabled={!workspace} onClick={() => { setActiveAction(null); setWorkspaceReport(null); setCenterViewMode("network"); }}>⇄</button>
-        <button className={centerViewMode === "git" ? "active" : ""} aria-label="源代码管理" title="源代码管理 / Git" disabled={!workspace} onClick={() => { setActiveAction(null); setWorkspaceReport(null); setCenterViewMode("git"); }}>⑂</button>
-        <button className={centerViewMode === "manual" ? "active" : ""} aria-label="AI 使用助手" title="AI 使用助手 / 本地 Ollama" onClick={() => { setActiveAction(null); setWorkspaceReport(null); setCenterViewMode("manual"); }}>?</button>
-        <button aria-label="问题面板 / 运行 Lint" title="问题面板 / 运行 Lint" disabled={!workspace || loading} onClick={() => { setActiveAction(null); setCenterViewMode("workspace"); void runLintReport(); }}>!</button>
+        <button className={centerViewMode === "workspace" ? "active" : ""} aria-label="协议工作区" title="协议工作区" onClick={() => void switchPrimaryView("workspace")}>◇</button>
+        <button className={centerViewMode === "graph" ? "active" : ""} aria-label="关系图谱" title="关系图谱" disabled={!workspace} onClick={() => void switchPrimaryView("graph")}>⌬</button>
+        <button className={centerViewMode === "josim" ? "active" : ""} aria-label="Topic 工程" title="DataContract 与项目配置" disabled={!workspace} onClick={() => void switchPrimaryView("josim")}>T</button>
+        <button className={centerViewMode === "network" ? "active" : ""} aria-label="网络地图" title="项目订阅发布自动拓扑" disabled={!workspace} onClick={() => void switchPrimaryView("network")}>⇄</button>
+        <button className={centerViewMode === "git" ? "active" : ""} aria-label="源代码管理" title="源代码管理 / Git" disabled={!workspace} onClick={() => void switchPrimaryView("git")}>⑂</button>
+        <button className={centerViewMode === "manual" ? "active" : ""} aria-label="AI 使用助手" title="AI 使用助手 / 本地 Ollama" onClick={() => void switchPrimaryView("manual")}>?</button>
+        <button aria-label="问题面板 / 运行 Lint" title="问题面板 / 运行 Lint" disabled={!workspace || loading} onClick={() => { void switchPrimaryView("workspace").then((switched) => { if (switched) void runLintReport(); }); }}>!</button>
       </aside>
-      <aside className={centerViewMode === "git" ? "navigator source-control-sidebar" : "navigator"}>
+      <aside className={centerViewMode === "git" ? "navigator source-control-sidebar" : centerViewMode === "josim" ? "navigator josim-codegen-sidebar" : "navigator"}>
         {centerViewMode === "git" && workspace ? <GitSourceControlNavigator
           workspace={workspace}
           status={gitStatus}
@@ -2245,6 +2568,19 @@ function App(): React.JSX.Element {
           onCreateBaseline={() => void createBaselineReport()}
           onRunDiff={() => void runSemanticDiffReport()}
           onGenerateDocument={() => void generateDocumentReport()}
+        /> : centerViewMode === "josim" && workspace ? <TopicStudioNavigator
+          workspace={workspace}
+          mode={topicStudioMode}
+          selectedTopicId={selectedTopicId}
+          selectedProfileId={selectedGatewayProfileId}
+          selectedClientProfileId={selectedClientLibraryProfileId}
+          onModeChange={(mode) => void switchTopicStudioMode(mode)}
+          onSelectTopic={(topicId) => void selectTopicStudioTopic(topicId)}
+          onSelectProfile={(profileId) => void selectGatewayProfile(profileId)}
+          onSelectClientProfile={(profileId) => void selectClientLibraryProfile(profileId)}
+          onCreateTopic={() => void startTopicContractDraft()}
+          onCreateProfile={() => void startGatewayProfileDraft()}
+          onCreateClientProfile={() => void startClientLibraryProfileDraft()}
         /> : <>
           <div className="navigator-title">
             <div>
@@ -2389,10 +2725,10 @@ function App(): React.JSX.Element {
         </div>
       </aside>
       <div
-        className={navigatorCollapsed ? "resize-handle collapsed" : "resize-handle"}
+        className={effectiveNavigatorCollapsed ? "resize-handle collapsed" : "resize-handle"}
         role="separator"
         aria-label="调整左侧树栏宽度"
-        onPointerDown={(event) => { if (!navigatorCollapsed) startResize("navigator", event); }}
+        onPointerDown={(event) => { if (!effectiveNavigatorCollapsed) startResize("navigator", event); }}
       />
       <section className="workspace">
         {toolbarCollapsed && <button
@@ -2461,17 +2797,43 @@ function App(): React.JSX.Element {
           onGraphContextChange={handleGraphContextChange}
           onClose={() => setCenterViewMode("workspace")}
         />}
-        {workspace && centerViewMode === "network" && <NetworkMapView
+        {workspace && centerViewMode === "network" && <ProjectTopologyMapView
           workspace={workspace}
-          loading={loading}
-          mode={networkMode}
-          selectedFlowViewId={networkSelectedFlowViewId}
-          onModeChange={setNetworkMode}
-          onSelectedFlowViewChange={setNetworkSelectedFlowViewId}
-          onWorkspaceChange={replaceWorkspaceResult}
-          onGenerateFlowReport={(flowViewId) => void generateNetworkReport(flowViewId)}
-          onNotice={setUiNotice}
           onOpenProtocolType={(typeId) => void openProtocolTypeById(typeId)}
+          onOpenProjects={() => { setTopicStudioMode("library"); void switchPrimaryView("josim"); }}
+        />}
+        {workspace && centerViewMode === "josim" && topicStudioMode === "contracts" && <TopicContractsView
+          workspace={workspace}
+          selectedTopicId={selectedTopicId}
+          initialDraft={topicDraftSeed}
+          loading={loading}
+          onWorkspaceChange={replaceWorkspaceResult}
+          onSelectTopic={setSelectedTopicId}
+          onOpenProtocolType={(typeId) => void openProtocolTypeById(typeId)}
+          onOpenCodegen={() => setTopicStudioMode("codegen")}
+          onCreateVersion={(topic) => void startTopicContractDraft(nextDataContractVersionDraft(workspace, topic))}
+          onDirtyChange={setTopicContractDirty}
+          onNotice={setUiNotice}
+          onRequestConfirm={requestConfirm}
+        />}
+        {workspace && centerViewMode === "josim" && topicStudioMode === "codegen" && <JOSimCodegenView
+          workspace={workspace}
+          selectedProfileId={selectedGatewayProfileId}
+          loading={loading}
+          onWorkspaceChange={replaceWorkspaceResult}
+          onSelectProfile={setSelectedGatewayProfileId}
+          onDirtyChange={setGatewayProfileDirty}
+          onNotice={setUiNotice}
+          onRequestConfirm={requestConfirm}
+        />}
+        {workspace && centerViewMode === "josim" && topicStudioMode === "library" && <ClientLibraryCodegenView
+          workspace={workspace}
+          selectedProfileId={selectedClientLibraryProfileId}
+          loading={loading}
+          onWorkspaceChange={replaceWorkspaceResult}
+          onSelectProfile={setSelectedClientLibraryProfileId}
+          onDirtyChange={setClientLibraryProfileDirty}
+          onNotice={setUiNotice}
           onRequestConfirm={requestConfirm}
         />}
         {workspace && centerViewMode === "git" && <GitDiffWorkspace
@@ -2602,6 +2964,7 @@ function App(): React.JSX.Element {
             setEditingEnumValueId(null);
             setActiveAction("add-enum-value");
           })}
+          onCreateTopic={(type) => runContextAction(() => { void startTopicContractDraft(topicDraftFromType(workspace, type)); })}
           onEditFile={(file) => runContextAction(() => editFile(file))}
           onEditType={(type) => runContextAction(() => editType(type))}
           onEditField={(type, field) => runContextAction(() => { void openEditFieldAction(type, field); })}
@@ -2615,16 +2978,21 @@ function App(): React.JSX.Element {
         />}
       </section>
       <div
-        className={inspectorCollapsed ? "resize-handle collapsed" : "resize-handle"}
+        className={effectiveInspectorCollapsed ? "resize-handle collapsed" : "resize-handle"}
         role="separator"
         aria-label="调整属性栏宽度"
-        onPointerDown={(event) => { if (!inspectorCollapsed) startResize("inspector", event); }}
+        onPointerDown={(event) => { if (!effectiveInspectorCollapsed) startResize("inspector", event); }}
       />
       <aside className="inspector">
         <div className="inspector-header">
-          <h2>{centerViewMode === "graph" ? "图谱上下文" : centerViewMode === "network" ? "网络摘要" : centerViewMode === "git" ? "Git 摘要" : "属性"}</h2>
+          <h2>{centerViewMode === "graph" ? "图谱上下文" : centerViewMode === "network" ? "网络摘要" : centerViewMode === "josim" ? topicStudioMode === "contracts" ? "DataContract 摘要" : topicStudioMode === "library" ? "C 客户端库" : "生成检查" : centerViewMode === "git" ? "Git 摘要" : "属性"}</h2>
         </div>
         {centerViewMode === "network" && workspace ? <NetworkInspector workspace={workspace} />
+          : centerViewMode === "josim" && workspace ? topicStudioMode === "contracts"
+            ? <TopicContractInspector workspace={workspace} selectedTopicId={selectedTopicId} />
+            : topicStudioMode === "library"
+              ? <ClientLibraryInspector workspace={workspace} selectedProfileId={selectedClientLibraryProfileId} />
+              : <JOSimCodegenInspector workspace={workspace} selectedProfileId={selectedGatewayProfileId} />
           : centerViewMode === "git" && workspace ? <GitInspector
           status={gitStatus}
           branches={gitBranches}
@@ -2646,7 +3014,7 @@ function App(): React.JSX.Element {
               selectedEnumValue={selectedEnumValue}
             />
           : selectedFile ? <dl><dt>文件</dt><dd>{selectedFile.relativePath}</dd><dt>Include</dt><dd>{selectedFile.includes.length}</dd><dt>路径</dt><dd className="break">{selectedFile.path}</dd></dl>
-            : <dl><dt>阶段</dt><dd>P18</dd><dt>平台</dt><dd>Windows</dd><dt>解析器</dt><dd>{workspace?.scanner ?? "Clang AST"}</dd>{workspace?.index && <><dt>索引</dt><dd>{workspace.index.engine === "sqlite" ? "持久 SQLite" : "内存"}</dd><dt>缓存</dt><dd>{workspace.index.cachedHeaderCount} Headers</dd><dt>身份</dt><dd>{workspace.index.activeIdentityCount} Objects</dd></>}</dl>}
+            : <dl><dt>阶段</dt><dd>P19</dd><dt>平台</dt><dd>Windows</dd><dt>解析器</dt><dd>{workspace?.scanner ?? "Clang AST"}</dd>{workspace?.index && <><dt>索引</dt><dd>{workspace.index.engine === "sqlite" ? "持久 SQLite" : "内存"}</dd><dt>缓存</dt><dd>{workspace.index.cachedHeaderCount} Headers</dd><dt>身份</dt><dd>{workspace.index.activeIdentityCount} Objects</dd></>}</dl>}
         {workspace && <ProblemsPanel
           diagnostics={workspace.diagnostics}
           workspaceRoot={workspace.rootPath}
@@ -4171,161 +4539,511 @@ const PROTOCOL_BINDING_CRITICALITY_OPTIONS: Array<{ value: ProtocolBindingCritic
   { value: "critical", label: "关键" }
 ];
 
-type NetworkNodeFormState = {
+type TopicFormState = {
   name: string;
-  kind: NetworkNodeKind;
-  role: string;
-  subsystem: string;
-  host: string;
-  process: string;
-  hardwareProfile: string;
-  softwareProfile: string;
-  notes: string;
-};
-type NetworkLinkFormState = {
-  name: string;
-  fromNodeId: string;
-  toNodeId: string;
-  transport: NetworkTransportKind;
-  endpoint: string;
-  latencyBudgetMs: string;
-  bandwidthLimitMbps: string;
-  critical: boolean;
-  notes: string;
-};
-type ProtocolBindingFormState = {
-  name: string;
-  linkId: string;
+  semanticName: string;
+  contractVersion: string;
+  status: DataContractStatus;
+  compatibility: DataContractCompatibility;
+  owner: string;
+  unitSystem: string;
+  coordinateFrame: string;
+  timeSemantics: string;
+  publicationPeriodMs: string;
+  cacheTtlMs: string;
+  supersedesContractId: string;
+  topicPath: string;
   typeId: string;
-  dataName: string;
-  frequencyHz: string;
-  batchSize: string;
-  peakMultiplier: string;
-  criticality: ProtocolBindingCriticality;
+  matchMode: TopicMatchMode;
+  wireFormat: TopicWireFormat;
+  queueDepth: string;
+  overflowPolicy: TopicOverflowPolicy;
   notes: string;
 };
-type FlowViewFormState = {
-  name: string;
-  description: string;
-  filter: string;
-};
-type FlowViewAnalysis = {
-  nodes: WorkspaceNetworkNodeView[];
-  links: WorkspaceNetworkLinkView[];
-  bindings: WorkspaceProtocolBindingView[];
-  totalBandwidthBps: number;
-  busiestNode?: WorkspaceNetworkNodeView;
-  busiestLink?: WorkspaceNetworkLinkView;
-  warnings: string[];
-};
-
-function emptyNodeForm(): NetworkNodeFormState {
+function emptyTopicForm(workspace: WorkspaceView): TopicFormState {
   return {
     name: "",
-    kind: "model",
-    role: "",
-    subsystem: "",
-    host: "",
-    process: "",
-    hardwareProfile: "",
-    softwareProfile: "",
+    semanticName: "",
+    contractVersion: "0.1.0",
+    status: "draft",
+    compatibility: "exact",
+    owner: "",
+    unitSystem: "SI",
+    coordinateFrame: "",
+    timeSemantics: "simulation-time",
+    publicationPeriodMs: "1000",
+    cacheTtlMs: "0",
+    supersedesContractId: "",
+    topicPath: "",
+    typeId: workspace.types.find((type) => type.kind === "struct")?.id ?? "",
+    matchMode: "exact",
+    wireFormat: "protovault-framed-v1",
+    queueDepth: "1",
+    overflowPolicy: "latest",
     notes: ""
   };
 }
 
-function emptyLinkForm(workspace: WorkspaceView): NetworkLinkFormState {
+function topicDraftFromType(workspace: WorkspaceView, type: WorkspaceTypeView): TopicFormState {
+  const pathBase = type.qualifiedName
+    .split("::")
+    .map((segment) => segment
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+      .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+      .replace(/[_\s]+/g, "-")
+      .replace(/[^A-Za-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .toLocaleLowerCase())
+    .filter(Boolean)
+    .join(".") || "topic";
+  const existingPaths = new Set(workspace.network.topics.map((topic) => topic.topicPath.toLocaleLowerCase()));
+  let topicPath = pathBase;
+  for (let suffix = 2; existingPaths.has(topicPath.toLocaleLowerCase()); suffix += 1) {
+    topicPath = `${pathBase}-${suffix}`;
+  }
   return {
-    name: "",
-    fromNodeId: workspace.network.nodes[0]?.id ?? "",
-    toNodeId: workspace.network.nodes[1]?.id ?? workspace.network.nodes[0]?.id ?? "",
-    transport: "udp",
-    endpoint: "",
-    latencyBudgetMs: "",
-    bandwidthLimitMbps: "",
-    critical: false,
-    notes: ""
+    ...emptyTopicForm(workspace),
+    name: type.name,
+    semanticName: type.name,
+    topicPath,
+    typeId: type.id,
+    notes: type.note?.trim() ?? ""
   };
 }
 
-function emptyBindingForm(workspace: WorkspaceView): ProtocolBindingFormState {
-  return {
-    name: "",
-    linkId: workspace.network.links[0]?.id ?? "",
-    typeId: workspace.types[0]?.id ?? "",
-    dataName: "",
-    frequencyHz: "1",
-    batchSize: "1",
-    peakMultiplier: "1",
-    criticality: "normal",
-    notes: ""
-  };
-}
-
-function emptyFlowViewForm(): FlowViewFormState {
-  return { name: "", description: "", filter: "" };
-}
-
-function networkFlowViewOptions(workspace: WorkspaceView): WorkspaceFlowView[] {
-  return [
-    { id: "derived:all", name: "全量网络", description: "展示当前网络地图的所有节点、链路和协议载荷。", filter: "", source: "derived" },
-    { id: "derived:critical", name: "关键与高风险", description: "自动聚合关键链路、高关键等级绑定和超过带宽上限的链路。", filter: "critical", source: "derived" },
-    ...workspace.network.views
-  ];
-}
-
-function NetworkMapView({ workspace, loading, mode, selectedFlowViewId, onModeChange, onSelectedFlowViewChange, onWorkspaceChange, onGenerateFlowReport, onNotice, onOpenProtocolType, onRequestConfirm }: {
+function ProjectTopologyMapView({ workspace, onOpenProtocolType, onOpenProjects }: {
   workspace: WorkspaceView;
+  onOpenProtocolType(typeId: string): void;
+  onOpenProjects(): void;
+}): React.JSX.Element {
+  const topology = workspace.network.projectTopology;
+  const contractById = new Map(workspace.network.topics.map((contract) => [contract.id, contract]));
+  const usedContracts = new Set(topology.participants.flatMap((participant) => [...participant.publishTopicIds, ...participant.subscribeTopicIds]));
+  const totalBandwidth = topology.flows.reduce((sum, flow) => sum + flow.estimatedBandwidthBps, 0);
+
+  return <section className="network-map-view project-topology-view" aria-label="协议网络地图">
+    <div className="network-hero">
+      <div>
+        <p className="eyebrow">PROJECT-DERIVED TOPOLOGY</p>
+        <h2>项目订阅发布拓扑</h2>
+        <p>这里不再维护节点、链路和协议绑定。每个项目自动成为运行节点，项目选择的发布/订阅 DataContract 自动形成网络流向。</p>
+      </div>
+      <div className="network-kpis">
+        <span><b>{topology.participants.length}</b><small>项目</small></span>
+        <span><b>{usedContracts.size}</b><small>使用中契约</small></span>
+        <span><b>{topology.flows.length}</b><small>自动流向</small></span>
+        <span><b>{formatBandwidth(totalBandwidth)}</b><small>估算总量</small></span>
+      </div>
+    </div>
+
+    <div className="project-topology-notice">
+      <div><b>只读派生视图</b><span>修改拓扑请回到项目配置，调整 DataContract 的 publish / receive 方向。</span></div>
+      <button onClick={onOpenProjects}>打开项目配置</button>
+    </div>
+
+    <div className="network-grid project-topology-grid">
+      <section className="project-topology-card">
+        <header><h3>项目参与者</h3><small>一个生成 Profile 对应一个运行节点</small></header>
+        <div className="project-participant-list">
+          {topology.participants.length === 0 && <p className="scan-empty">先创建 C 客户端或 JOSim Gateway 项目。</p>}
+          {topology.participants.map((participant) => <article key={participant.id}>
+            <div><b>{participant.name}</b><span>{participant.kind === "c-client" ? "C 客户端" : "JOSim Gateway"} · {participant.transport.toUpperCase()}</span></div>
+            <code>{participant.projectName}</code>
+            <dl>
+              <dt>发布</dt><dd>{participant.publishTopicIds.length || "—"}</dd>
+              <dt>订阅</dt><dd>{participant.subscribeTopicIds.length || "—"}</dd>
+            </dl>
+            {participant.publishEndpoint && <small>PUB {participant.publishEndpoint}</small>}
+            {participant.subscribeEndpoint && <small>SUB {participant.subscribeEndpoint}</small>}
+            <div className="project-contract-chips">
+              {participant.publishTopicIds.map((id) => <span className="publish" key={`pub:${id}`}>↑ {contractById.get(id)?.semanticName ?? id}</span>)}
+              {participant.subscribeTopicIds.map((id) => <span className="subscribe" key={`sub:${id}`}>↓ {contractById.get(id)?.semanticName ?? id}</span>)}
+            </div>
+          </article>)}
+        </div>
+      </section>
+
+      <section className="project-topology-card project-flow-card">
+        <header><h3>自动生成的数据流</h3><small>发布项目 → DataContract → 订阅项目</small></header>
+        {topology.flows.length === 0 ? <div className="project-topology-empty"><b>尚未形成端到端流向</b><p>至少需要一个项目发布、另一个项目订阅同一个 DataContract。</p></div> : <div className="project-flow-list">
+          {topology.flows.map((flow) => <article className={flow.requiresBridge ? "bridge" : ""} key={flow.id}>
+            <div className="project-flow-route"><b>{flow.publisherProjectName}</b><span>→</span><b>{flow.subscriberProjectName}</b></div>
+            <button className="link-button" onClick={() => onOpenProtocolType(flow.typeId)}>{flow.contractName} · {flow.topicPath}</button>
+            <div className="project-flow-meta"><span>{flow.transport.toUpperCase()}</span><span>{flow.publicationPeriodMs} ms</span><span>{flow.payloadSize === undefined ? "大小未知" : formatBytes(flow.payloadSize)}</span><span>{formatBandwidth(flow.estimatedBandwidthBps)}</span></div>
+          </article>)}
+        </div>}
+      </section>
+    </div>
+
+    <section className="project-topology-card topology-diagnostics">
+      <header><h3>拓扑完整性</h3><small>自动检查孤立发布、孤立订阅和跨传输桥接</small></header>
+      {topology.issues.length === 0 ? <p className="status-ok">所有项目订阅都能找到发布来源，且传输类型一致。</p> : <ul>{topology.issues.map((issue) => <li className={issue.kind === "transport-bridge" ? "warning" : "error"} key={issue.id}>{issue.message}</li>)}</ul>}
+    </section>
+  </section>;
+}
+
+type GatewayProfileFormState = {
+  name: string;
+  nodeId: string;
+  projectName: string;
+  dllName: string;
+  cppNamespace: string;
+  outputDirectory: string;
+  josimRoot: string;
+  integrationMode: "package" | "source";
+  gatewayMode: "communication-only" | "simulation-federate";
+  subscriberName: string;
+  workerThreads: string;
+  topicSelections: Array<{ topicId: string; direction: GatewayTopicDirection }>;
+};
+
+function emptyGatewayProfileForm(): GatewayProfileFormState {
+  return {
+    name: "JOSim Topic Gateway",
+    nodeId: "",
+    projectName: "protovault_josim_gateway",
+    dllName: "protovault_topic_processor",
+    cppNamespace: "protovault::josim",
+    outputDirectory: "generated/protovault/josim-gateway",
+    josimRoot: "D:\\code\\josim",
+    integrationMode: "package",
+    gatewayMode: "communication-only",
+    subscriberName: "protovault-gateway",
+    workerThreads: "1",
+    topicSelections: []
+  };
+}
+
+function formFromGatewayProfile(profile: WorkspaceGatewayProfileView): GatewayProfileFormState {
+  return {
+    name: profile.name,
+    nodeId: profile.nodeId ?? "",
+    projectName: profile.projectName,
+    dllName: profile.dllName,
+    cppNamespace: profile.cppNamespace,
+    outputDirectory: profile.outputDirectory,
+    josimRoot: profile.josimRoot,
+    integrationMode: profile.integrationMode,
+    gatewayMode: profile.gatewayMode,
+    subscriberName: profile.subscriberName,
+    workerThreads: String(profile.workerThreads),
+    topicSelections: profile.topicSelections
+  };
+}
+
+type ClientLibraryProfileFormState = {
+  name: string;
+  nodeId: string;
+  projectName: string;
+  libraryName: string;
+  apiPrefix: string;
+  outputDirectory: string;
+  transport: "zmq";
+  publishEndpoint: string;
+  publishMode: "bind" | "connect";
+  subscribeEndpoint: string;
+  subscribeMode: "bind" | "connect";
+  ioThreads: string;
+  topicSelections: Array<{ topicId: string; direction: GatewayTopicDirection }>;
+};
+
+function emptyClientLibraryProfileForm(): ClientLibraryProfileFormState {
+  return {
+    name: "ZMQ C Client Library",
+    nodeId: "",
+    projectName: "protovault_client_project",
+    libraryName: "protovault_client",
+    apiPrefix: "pv",
+    outputDirectory: "generated/protovault/c-client",
+    transport: "zmq",
+    publishEndpoint: "tcp://*:5556",
+    publishMode: "bind",
+    subscribeEndpoint: "tcp://127.0.0.1:5556",
+    subscribeMode: "connect",
+    ioThreads: "1",
+    topicSelections: []
+  };
+}
+
+function formFromClientLibraryProfile(profile: WorkspaceClientLibraryProfileView): ClientLibraryProfileFormState {
+  return {
+    name: profile.name,
+    nodeId: profile.nodeId ?? "",
+    projectName: profile.projectName,
+    libraryName: profile.libraryName,
+    apiPrefix: profile.apiPrefix,
+    outputDirectory: profile.outputDirectory,
+    transport: profile.transport,
+    publishEndpoint: profile.publishEndpoint,
+    publishMode: profile.publishMode,
+    subscribeEndpoint: profile.subscribeEndpoint,
+    subscribeMode: profile.subscribeMode,
+    ioThreads: String(profile.ioThreads),
+    topicSelections: profile.topicSelections
+  };
+}
+
+function TopicStudioNavigator({ workspace, mode, selectedTopicId, selectedProfileId, selectedClientProfileId, onModeChange, onSelectTopic, onSelectProfile, onSelectClientProfile, onCreateTopic, onCreateProfile, onCreateClientProfile }: {
+  workspace: WorkspaceView;
+  mode: TopicStudioMode;
+  selectedTopicId: string | null;
+  selectedProfileId: string | null;
+  selectedClientProfileId: string | null;
+  onModeChange(mode: TopicStudioMode): void;
+  onSelectTopic(topicId: string): void;
+  onSelectProfile(profileId: string): void;
+  onSelectClientProfile(profileId: string): void;
+  onCreateTopic(): void;
+  onCreateProfile(): void;
+  onCreateClientProfile(): void;
+}): React.JSX.Element {
+  const topicDraftSelected = Boolean(selectedTopicId?.startsWith("draft:topic:"));
+  const profileDraftSelected = Boolean((mode === "library" ? selectedClientProfileId : selectedProfileId)?.startsWith("draft:"));
+  return <>
+    <div className="navigator-title codegen-title">
+      <div><h1>Topic 工程</h1><p className="eyebrow">CONTRACTS & CODEGEN</p></div>
+      <button className="inline-action icon-only" title={mode === "contracts" ? "新建 DataContract" : mode === "codegen" ? "新建 Gateway Profile" : "新建 C Client Profile"} aria-label={mode === "contracts" ? "新建 DataContract" : mode === "codegen" ? "新建 Gateway Profile" : "新建 C Client Profile"} onClick={mode === "contracts" ? onCreateTopic : mode === "codegen" ? onCreateProfile : onCreateClientProfile}>＋</button>
+    </div>
+    <div className="topic-studio-nav-tabs" role="tablist" aria-label="Topic 工程模块">
+      <button role="tab" aria-selected={mode === "contracts"} className={mode === "contracts" ? "active" : ""} onClick={() => onModeChange("contracts")}>DataContract</button>
+      <button role="tab" aria-selected={mode === "codegen"} className={mode === "codegen" ? "active" : ""} onClick={() => onModeChange("codegen")}>项目生成</button>
+      <button role="tab" aria-selected={mode === "library"} className={mode === "library" ? "active" : ""} onClick={() => onModeChange("library")}>C 客户端库</button>
+    </div>
+    <div className="codegen-profile-list">
+      {mode === "contracts" ? <>
+        {workspace.network.topics.length === 0 && !topicDraftSelected && <p className="include-path-empty">还没有 Topic 契约。点击右上角＋创建。</p>}
+        {topicDraftSelected && <button className="active draft" aria-current="page">
+          <span className="codegen-profile-icon">＋</span>
+          <span><b>新 Topic 契约</b><small>未保存草稿</small></span>
+        </button>}
+        {workspace.network.topics.map((topic) => <button
+          key={topic.id}
+          className={topic.id === selectedTopicId ? "active" : ""}
+          onClick={() => onSelectTopic(topic.id)}
+        >
+          <span className="codegen-profile-icon">T</span>
+          <span><b>{topic.name}</b><small>{topic.semanticName} · v{topic.contractVersion} · {topic.status} · {topic.topicPath}</small></span>
+          <i className={topic.eligible && topic.status === "approved" ? "status-dot ok" : "status-dot error"} title={topic.status === "approved" ? topic.eligible ? "已批准且可生成" : topic.diagnostics.join("\n") : `当前状态：${topic.status}`} />
+        </button>)}
+      </> : mode === "codegen" ? <>
+        {workspace.network.gatewayProfiles.length === 0 && !profileDraftSelected && <p className="include-path-empty">还没有生成配置。点击右上角＋创建。</p>}
+        {profileDraftSelected && <button className="active draft" aria-current="page">
+          <span className="codegen-profile-icon">＋</span>
+          <span><b>新 Gateway Profile</b><small>未保存草稿</small></span>
+        </button>}
+        {workspace.network.gatewayProfiles.map((profile) => <button
+          key={profile.id}
+          className={profile.id === selectedProfileId ? "active" : ""}
+          onClick={() => onSelectProfile(profile.id)}
+        >
+          <span className="codegen-profile-icon">G</span>
+          <span><b>{profile.name}</b><small>{profile.projectName} · {profile.topicSelections.length} Topics</small></span>
+        </button>)}
+      </> : <>
+        {workspace.network.clientLibraryProfiles.length === 0 && !profileDraftSelected && <p className="include-path-empty">还没有 C 客户端库配置。点击右上角＋创建。</p>}
+        {profileDraftSelected && <button className="active draft" aria-current="page"><span className="codegen-profile-icon">＋</span><span><b>新 C Client Profile</b><small>未保存草稿</small></span></button>}
+        {workspace.network.clientLibraryProfiles.map((profile) => <button
+          key={profile.id}
+          className={profile.id === selectedClientProfileId ? "active" : ""}
+          onClick={() => onSelectClientProfile(profile.id)}
+        >
+          <span className="codegen-profile-icon">C</span>
+          <span><b>{profile.name}</b><small>{profile.transport.toUpperCase()} · {profile.topicSelections.length} DataContracts</small></span>
+        </button>)}
+      </>}
+    </div>
+    <div className="codegen-sidebar-summary">
+      <span>{workspace.network.topics.length} Contracts</span>
+      <span>{workspace.network.gatewayProfiles.length + workspace.network.clientLibraryProfiles.length} Profiles</span>
+    </div>
+  </>;
+}
+
+function topicFormFromTopic(topic: WorkspaceTopicView): TopicFormState {
+  return {
+    name: topic.name,
+    semanticName: topic.semanticName,
+    contractVersion: topic.contractVersion,
+    status: topic.status,
+    compatibility: topic.compatibility,
+    owner: topic.owner ?? "",
+    unitSystem: topic.unitSystem ?? "",
+    coordinateFrame: topic.coordinateFrame ?? "",
+    timeSemantics: topic.timeSemantics ?? "",
+    publicationPeriodMs: String(topic.publicationPeriodMs),
+    cacheTtlMs: String(topic.cacheTtlMs),
+    supersedesContractId: topic.supersedesContractId ?? "",
+    topicPath: topic.topicPath,
+    typeId: topic.typeId,
+    matchMode: topic.matchMode,
+    wireFormat: topic.wireFormat,
+    queueDepth: String(topic.queueDepth),
+    overflowPolicy: topic.overflowPolicy,
+    notes: topic.notes ?? ""
+  };
+}
+
+function topicDraftDiagnostics(type: WorkspaceTypeView | undefined): string[] {
+  if (!type) return ["请选择一个数据结构。"];
+  const diagnostics: string[] = [];
+  if (type.kind !== "struct") diagnostics.push("Topic 只能绑定 Struct。");
+  if (!type.layout || type.layout.size === undefined) diagnostics.push("数据结构缺少确定的 sizeof 布局。");
+  if (type.layout?.partial) diagnostics.push("数据结构布局不完整。");
+  if (type.fields.length === 0) diagnostics.push("数据结构没有可传输字段。");
+  for (const field of type.fields) {
+    const fieldType = field.canonicalType ?? field.type;
+    if (field.bitField) diagnostics.push(`字段 ${field.name} 是位域。`);
+    if (/(?:\*|&&?|\bstd\s*::\s*(?:string|wstring|vector|map|unordered_map|list|deque|set|function|unique_ptr|shared_ptr)\b)/.test(fieldType)) {
+      diagnostics.push(`字段 ${field.name} 使用不安全的运行期类型：${fieldType}。`);
+    }
+  }
+  return [...new Set(diagnostics)];
+}
+
+function semanticIdentifier(value: string): string {
+  return value
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLocaleLowerCase();
+}
+
+function nextDataContractVersionDraft(workspace: WorkspaceView, topic: WorkspaceTopicView): TopicFormState {
+  const [major = 1, minor = 0] = topic.contractVersion.split(".").map((part) => Number(part) || 0);
+  const nextVersion = `${major}.${minor + 1}.0`;
+  const basePath = `${topic.topicPath}.v${major}_${minor + 1}`;
+  const usedPaths = new Set(workspace.network.topics.map((item) => item.topicPath.toLocaleLowerCase()));
+  let topicPath = basePath;
+  for (let suffix = 2; usedPaths.has(topicPath.toLocaleLowerCase()); suffix += 1) topicPath = `${basePath}_${suffix}`;
+  return {
+    ...topicFormFromTopic(topic),
+    contractVersion: nextVersion,
+    status: "draft",
+    topicPath,
+    supersedesContractId: topic.id
+  };
+}
+
+function TopicContractsView({ workspace, selectedTopicId, initialDraft, loading, onWorkspaceChange, onSelectTopic, onOpenProtocolType, onOpenCodegen, onCreateVersion, onDirtyChange, onNotice, onRequestConfirm }: {
+  workspace: WorkspaceView;
+  selectedTopicId: string | null;
+  initialDraft: TopicFormState | null;
   loading: boolean;
-  mode: NetworkTabMode;
-  selectedFlowViewId: string;
-  onModeChange: (mode: NetworkTabMode) => void;
-  onSelectedFlowViewChange: (viewId: string) => void;
-  onWorkspaceChange: (workspace: WorkspaceView) => void;
-  onGenerateFlowReport: (flowViewId: string) => void;
-  onNotice: (message: string) => void;
-  onOpenProtocolType: (typeId: string) => void;
+  onWorkspaceChange(workspace: WorkspaceView): void;
+  onSelectTopic(topicId: string | null): void;
+  onOpenProtocolType(typeId: string): void;
+  onOpenCodegen(): void;
+  onCreateVersion(topic: WorkspaceTopicView): void;
+  onDirtyChange(dirty: boolean): void;
+  onNotice(message: string): void;
   onRequestConfirm(dialog: ConfirmDialogState): Promise<boolean>;
 }): React.JSX.Element {
+  const selectedTopic = workspace.network.topics.find((topic) => topic.id === selectedTopicId) ?? null;
+  const isDraft = Boolean(selectedTopicId?.startsWith("draft:topic:"));
+  const baseline = React.useMemo(() => selectedTopic ? topicFormFromTopic(selectedTopic) : initialDraft ?? emptyTopicForm(workspace), [initialDraft, selectedTopic, selectedTopicId, workspace.types]);
+  const [form, setForm] = React.useState<TopicFormState>(baseline);
+  const [typeSearch, setTypeSearch] = React.useState("");
   const [pending, setPending] = React.useState(false);
-  const [editingNodeId, setEditingNodeId] = React.useState<string | null>(null);
-  const [editingLinkId, setEditingLinkId] = React.useState<string | null>(null);
-  const [editingBindingId, setEditingBindingId] = React.useState<string | null>(null);
-  const [editingFlowViewId, setEditingFlowViewId] = React.useState<string | null>(null);
-  const [nodeForm, setNodeForm] = React.useState<NetworkNodeFormState>(() => emptyNodeForm());
-  const [linkForm, setLinkForm] = React.useState<NetworkLinkFormState>(() => emptyLinkForm(workspace));
-  const [bindingForm, setBindingForm] = React.useState<ProtocolBindingFormState>(() => emptyBindingForm(workspace));
-  const [flowViewForm, setFlowViewForm] = React.useState<FlowViewFormState>(() => emptyFlowViewForm());
-  const busy = loading || pending;
-  const flowViews = React.useMemo<WorkspaceFlowView[]>(() => networkFlowViewOptions(workspace), [workspace]);
-  const selectedFlowView = flowViews.find((view) => view.id === selectedFlowViewId) ?? flowViews[0];
-  const selectedFlowAnalysis = React.useMemo(() => deriveFlowViewAnalysis(workspace, selectedFlowView), [selectedFlowView, workspace]);
 
   React.useEffect(() => {
-    if (!editingLinkId) {
-      setLinkForm((current) => ({
-        ...current,
-        fromNodeId: current.fromNodeId || workspace.network.nodes[0]?.id || "",
-        toNodeId: current.toNodeId || workspace.network.nodes[1]?.id || workspace.network.nodes[0]?.id || ""
-      }));
-    }
-    if (!editingBindingId) {
-      setBindingForm((current) => ({
-        ...current,
-        linkId: current.linkId || workspace.network.links[0]?.id || "",
-        typeId: current.typeId || workspace.types[0]?.id || ""
-      }));
-    }
-    if (!flowViews.some((view) => view.id === selectedFlowViewId)) {
-      onSelectedFlowViewChange(flowViews[0]?.id ?? "derived:all");
-    }
-  }, [editingBindingId, editingLinkId, flowViews, onSelectedFlowViewChange, selectedFlowViewId, workspace.network.links, workspace.network.nodes, workspace.types]);
+    setForm(baseline);
+    setTypeSearch("");
+  }, [baseline, selectedTopicId]);
 
-  async function run(action: () => Promise<WorkspaceView>, message: string): Promise<void> {
+  const dirty = isDraft || JSON.stringify(form) !== JSON.stringify(baseline);
+  React.useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
+
+  const selectedType = workspace.types.find((type) => type.id === form.typeId);
+  const draftDiagnostics = topicDraftDiagnostics(selectedType);
+  const eligible = draftDiagnostics.length === 0;
+  const normalizedSearch = typeSearch.trim().toLocaleLowerCase();
+  const structOptions = workspace.types.filter((type) => type.kind === "struct" && (
+    !normalizedSearch || type.id === form.typeId || `${type.qualifiedName} ${type.file}`.toLocaleLowerCase().includes(normalizedSearch)
+  ));
+
+  async function saveTopic(nextStatus: DataContractStatus = form.status): Promise<WorkspaceTopicView | null> {
+    if (pending || loading) return null;
+    if (!form.name.trim()) { onNotice("请输入 Topic 名称。"); return null; }
+    if (!form.semanticName.trim()) { onNotice("请输入 DataContract 语义名称。"); return null; }
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(form.contractVersion.trim())) { onNotice("DataContract 版本必须使用 SemVer，例如 1.0.0。"); return null; }
+    if ((nextStatus === "review" || nextStatus === "approved") && !form.owner.trim()) { onNotice("提交评审前请填写负责人。"); return null; }
+    if (!form.topicPath.trim()) { onNotice("请输入 Topic 路径。"); return null; }
+    if (!form.typeId) { onNotice("请选择 Topic 承载的数据结构。"); return null; }
+    const queueDepth = Number(form.queueDepth);
+    if (!Number.isInteger(queueDepth) || queueDepth <= 0 || queueDepth > 1_000_000) {
+      onNotice("队列深度必须是 1 到 1000000 之间的整数。");
+      return null;
+    }
+    const publicationPeriodMs = Number(form.publicationPeriodMs);
+    const cacheTtlMs = Number(form.cacheTtlMs);
+    if (!Number.isInteger(publicationPeriodMs) || publicationPeriodMs <= 0) { onNotice("定时发布周期必须是大于 0 的整数毫秒。"); return null; }
+    if (!Number.isInteger(cacheTtlMs) || cacheTtlMs < 0) { onNotice("缓存有效期必须是非负整数毫秒，0 表示永不过期。"); return null; }
     setPending(true);
     try {
-      const result = await action();
+      const payload = {
+        workspaceRoot: workspace.rootPath,
+        ...form,
+        status: nextStatus,
+        queueDepth,
+        publicationPeriodMs,
+        cacheTtlMs,
+        owner: form.owner || undefined,
+        unitSystem: form.unitSystem || undefined,
+        coordinateFrame: form.coordinateFrame || undefined,
+        timeSemantics: form.timeSemantics || undefined,
+        supersedesContractId: form.supersedesContractId || undefined
+      };
+      const beforeIds = new Set(workspace.network.topics.map((topic) => topic.id));
+      const result = selectedTopic
+        ? await window.protoVault.updateTopic({ ...payload, topicId: selectedTopic.id })
+        : await window.protoVault.createTopic(payload);
       onWorkspaceChange(result);
-      onNotice(message);
+      const saved = selectedTopic
+        ? result.network.topics.find((topic) => topic.id === selectedTopic.id) ?? null
+        : result.network.topics.find((topic) => !beforeIds.has(topic.id)) ?? null;
+      if (saved) onSelectTopic(saved.id);
+      onDirtyChange(false);
+      onNotice(nextStatus === "review" ? "DataContract 已提交评审。" : nextStatus === "approved" ? "DataContract 已批准，可进入项目配置。" : nextStatus === "deprecated" ? "DataContract 已废止。" : `已保存 DataContract：${form.topicPath}`);
+      return saved;
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : String(error));
+      return null;
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const saveTopicEvent = useEventCallback(saveTopic);
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveTopicEvent();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saveTopicEvent]);
+
+  async function deleteTopic(): Promise<void> {
+    if (!selectedTopic || !await onRequestConfirm({
+      title: "删除 Topic 契约",
+      message: `确认删除 ${selectedTopic.topicPath}？`,
+      detail: "协议绑定会解除 Topic 引用，项目生成配置中的选择也会被移除。",
+      confirmLabel: "删除 Topic",
+      danger: true
+    })) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.deleteTopic({ workspaceRoot: workspace.rootPath, topicId: selectedTopic.id });
+      onWorkspaceChange(result);
+      onSelectTopic(result.network.topics[0]?.id ?? null);
+      onDirtyChange(false);
+      onNotice(`已删除 Topic 契约：${selectedTopic.topicPath}`);
     } catch (error) {
       onNotice(error instanceof Error ? error.message : String(error));
     } finally {
@@ -4333,849 +5051,448 @@ function NetworkMapView({ workspace, loading, mode, selectedFlowViewId, onModeCh
     }
   }
 
-  function resetNodeForm(): void {
-    setEditingNodeId(null);
-    setNodeForm(emptyNodeForm());
-  }
-
-  function resetLinkForm(nextWorkspace = workspace): void {
-    setEditingLinkId(null);
-    setLinkForm(emptyLinkForm(nextWorkspace));
-  }
-
-  function resetBindingForm(nextWorkspace = workspace): void {
-    setEditingBindingId(null);
-    setBindingForm(emptyBindingForm(nextWorkspace));
-  }
-
-  function resetFlowViewForm(): void {
-    setEditingFlowViewId(null);
-    setFlowViewForm(emptyFlowViewForm());
-  }
-
-  function editNode(node: WorkspaceNetworkNodeView): void {
-    onModeChange("nodes");
-    setEditingNodeId(node.id);
-    setNodeForm({
-      name: node.name,
-      kind: node.kind,
-      role: node.role ?? "",
-      subsystem: node.subsystem ?? "",
-      host: node.host ?? "",
-      process: node.process ?? "",
-      hardwareProfile: node.hardwareProfile ?? "",
-      softwareProfile: node.softwareProfile ?? "",
-      notes: node.notes ?? ""
-    });
-  }
-
-  function editLink(link: WorkspaceNetworkLinkView): void {
-    onModeChange("links");
-    setEditingLinkId(link.id);
-    setLinkForm({
-      name: link.name,
-      fromNodeId: link.fromNodeId,
-      toNodeId: link.toNodeId,
-      transport: link.transport,
-      endpoint: link.endpoint ?? "",
-      latencyBudgetMs: link.latencyBudgetMs === undefined ? "" : String(link.latencyBudgetMs),
-      bandwidthLimitMbps: link.bandwidthLimitMbps === undefined ? "" : String(link.bandwidthLimitMbps),
-      critical: link.critical,
-      notes: link.notes ?? ""
-    });
-  }
-
-  function editBinding(binding: WorkspaceProtocolBindingView): void {
-    onModeChange("bindings");
-    setEditingBindingId(binding.id);
-    setBindingForm({
-      name: binding.name,
-      linkId: binding.linkId,
-      typeId: binding.typeId,
-      dataName: binding.dataName ?? "",
-      frequencyHz: String(binding.frequencyHz),
-      batchSize: String(binding.batchSize),
-      peakMultiplier: String(binding.peakMultiplier),
-      criticality: binding.criticality,
-      notes: binding.notes ?? ""
-    });
-  }
-
-  function editFlowView(view: WorkspaceFlowView): void {
-    if (view.source !== "manual" && !workspace.network.views.some((item) => item.id === view.id)) return;
-    onModeChange("flows");
-    onSelectedFlowViewChange(view.id);
-    setEditingFlowViewId(view.id);
-    setFlowViewForm({
-      name: view.name,
-      description: view.description ?? "",
-      filter: view.filter ?? ""
-    });
-  }
-
-  function optionalNumber(value: string): number | undefined {
-    const trimmed = value.trim();
-    return trimmed ? Number(trimmed) : undefined;
-  }
-
-  async function submitNode(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    const payload = { workspaceRoot: workspace.rootPath, ...nodeForm };
-    if (editingNodeId) {
-      await run(() => window.protoVault.updateNetworkNode({ ...payload, nodeId: editingNodeId }), `已更新网络节点：${nodeForm.name}`);
-    } else {
-      await run(() => window.protoVault.createNetworkNode(payload), `已创建网络节点：${nodeForm.name}`);
-    }
-    resetNodeForm();
-  }
-
-  async function submitLink(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    const payload = {
-      workspaceRoot: workspace.rootPath,
-      name: linkForm.name,
-      fromNodeId: linkForm.fromNodeId,
-      toNodeId: linkForm.toNodeId,
-      transport: linkForm.transport,
-      endpoint: linkForm.endpoint,
-      latencyBudgetMs: optionalNumber(linkForm.latencyBudgetMs),
-      bandwidthLimitMbps: optionalNumber(linkForm.bandwidthLimitMbps),
-      critical: linkForm.critical,
-      notes: linkForm.notes
-    };
-    if (editingLinkId) {
-      await run(() => window.protoVault.updateNetworkLink({ ...payload, linkId: editingLinkId }), `已更新通信链路：${linkForm.name}`);
-    } else {
-      await run(() => window.protoVault.createNetworkLink(payload), `已创建通信链路：${linkForm.name}`);
-    }
-    resetLinkForm();
-  }
-
-  async function submitBinding(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    const payload = {
-      workspaceRoot: workspace.rootPath,
-      name: bindingForm.name,
-      linkId: bindingForm.linkId,
-      typeId: bindingForm.typeId,
-      dataName: bindingForm.dataName,
-      frequencyHz: optionalNumber(bindingForm.frequencyHz),
-      batchSize: optionalNumber(bindingForm.batchSize),
-      peakMultiplier: optionalNumber(bindingForm.peakMultiplier),
-      criticality: bindingForm.criticality,
-      notes: bindingForm.notes
-    };
-    if (editingBindingId) {
-      await run(() => window.protoVault.updateProtocolBinding({ ...payload, bindingId: editingBindingId }), `已更新协议绑定：${bindingForm.name}`);
-    } else {
-      await run(() => window.protoVault.createProtocolBinding(payload), `已创建协议绑定：${bindingForm.name}`);
-    }
-    resetBindingForm();
-  }
-
-  async function submitFlowView(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    const payload = {
-      workspaceRoot: workspace.rootPath,
-      name: flowViewForm.name,
-      description: flowViewForm.description,
-      filter: flowViewForm.filter,
-      source: "manual" as const
-    };
-    if (editingFlowViewId) {
-      await run(() => window.protoVault.updateNetworkFlowView({ ...payload, viewId: editingFlowViewId }), `已更新数据流视图：${flowViewForm.name}`);
-      onSelectedFlowViewChange(editingFlowViewId);
-    } else {
-      const beforeIds = new Set(workspace.network.views.map((view) => view.id));
-      await run(async () => {
-        const result = await window.protoVault.createNetworkFlowView(payload);
-        const created = result.network.views.find((view) => !beforeIds.has(view.id));
-        if (created) onSelectedFlowViewChange(created.id);
-        return result;
-      }, `已创建数据流视图：${flowViewForm.name}`);
-    }
-    resetFlowViewForm();
-  }
-
-  async function deleteNode(node: WorkspaceNetworkNodeView): Promise<void> {
-    if (!await onRequestConfirm({
-      title: "删除网络节点",
-      message: `确认删除网络节点 ${node.name}？`,
-      detail: "关联链路和协议绑定也会被删除。建议先确认数据流画布和报告影响。",
-      confirmLabel: "删除节点",
-      danger: true
-    })) return;
-    await run(() => window.protoVault.deleteNetworkNode({ workspaceRoot: workspace.rootPath, nodeId: node.id }), `已删除网络节点：${node.name}`);
-  }
-
-  async function deleteLink(link: WorkspaceNetworkLinkView): Promise<void> {
-    if (!await onRequestConfirm({
-      title: "删除通信链路",
-      message: `确认删除通信链路 ${link.name}？`,
-      detail: "链路上的协议绑定也会被删除，相关 FlowView 可能不再匹配。",
-      confirmLabel: "删除链路",
-      danger: true
-    })) return;
-    await run(() => window.protoVault.deleteNetworkLink({ workspaceRoot: workspace.rootPath, linkId: link.id }), `已删除通信链路：${link.name}`);
-  }
-
-  async function deleteBinding(binding: WorkspaceProtocolBindingView): Promise<void> {
-    if (!await onRequestConfirm({
-      title: "删除协议绑定",
-      message: `确认删除协议绑定 ${binding.name}？`,
-      detail: "删除后链路吞吐估算和数据流视角会立即更新。",
-      confirmLabel: "删除绑定",
-      danger: true
-    })) return;
-    await run(() => window.protoVault.deleteProtocolBinding({ workspaceRoot: workspace.rootPath, bindingId: binding.id }), `已删除协议绑定：${binding.name}`);
-  }
-
-  async function deleteFlowView(view: WorkspaceFlowView): Promise<void> {
-    if (!workspace.network.views.some((item) => item.id === view.id)) return;
-    if (!await onRequestConfirm({
-      title: "删除数据流视图",
-      message: `确认删除数据流视图 ${view.name}？`,
-      detail: "这只会删除观察视角，不会删除节点、链路或协议绑定事实。",
-      confirmLabel: "删除视图",
-      danger: true
-    })) return;
-    await run(() => window.protoVault.deleteNetworkFlowView({ workspaceRoot: workspace.rootPath, viewId: view.id }), `已删除数据流视图：${view.name}`);
-    onSelectedFlowViewChange("derived:all");
-    resetFlowViewForm();
-  }
-
-  const totalBandwidth = workspace.network.links.reduce((sum, link) => sum + link.estimatedBandwidthBps, 0);
-
-  return <section className="network-map-view" aria-label="协议网络地图">
-    <div className="network-hero">
-      <div>
-        <p className="eyebrow">PROTOCOL NETWORK MAP</p>
-        <h2>网络事实层</h2>
-        <p>维护实体节点、通信链路和链路上的协议载荷；业务数据流和性能风险从这些事实中派生。</p>
-      </div>
-      <div className="network-kpis">
-        <span><b>{workspace.network.nodes.length}</b><small>节点</small></span>
-        <span><b>{workspace.network.links.length}</b><small>链路</small></span>
-        <span><b>{workspace.network.bindings.length}</b><small>绑定</small></span>
-        <span><b>{formatBandwidth(totalBandwidth)}</b><small>估算总量</small></span>
-      </div>
+  const busy = pending || loading;
+  const contentLocked = Boolean(selectedTopic && selectedTopic.status !== "draft");
+  return <section className="josim-codegen-view topic-contracts-view" aria-label="Topic 契约工作台">
+    <div className="codegen-hero">
+      <div><p className="eyebrow">DATACONTRACT FIRST</p><h2 aria-label={selectedTopic ? "编辑 Topic 契约" : "创建 Topic 契约"}>{selectedTopic ? "编辑 DataContract" : "创建 DataContract"}</h2><p>先定义“传什么数据”，再由项目选择“谁发布、谁订阅”。网络地图会自动生成，不需要在这里配置节点和链路。</p></div>
+      <div className="network-kpis"><span><b>{workspace.network.topics.length}</b><small>DataContracts</small></span><span><b>{workspace.network.topics.filter((topic) => topic.status === "approved").length}</b><small>已批准</small></span><span><b>{workspace.network.clientLibraryProfiles.length}</b><small>C 库配置</small></span></div>
     </div>
 
-    <div className="network-tabs" role="tablist">
-      <button className={mode === "nodes" ? "active" : ""} onClick={() => onModeChange("nodes")}>节点</button>
-      <button className={mode === "links" ? "active" : ""} onClick={() => onModeChange("links")}>链路</button>
-      <button className={mode === "bindings" ? "active" : ""} onClick={() => onModeChange("bindings")}>协议绑定</button>
-      <button className={mode === "flows" ? "active" : ""} onClick={() => onModeChange("flows")}>数据流视角</button>
-      <button className={mode === "flow-canvas" ? "active" : ""} onClick={() => onModeChange("flow-canvas")}>数据流画布</button>
+    <div className="codegen-step-grid topic-contract-grid">
+      <section className="codegen-card topic-identity-card">
+        <header><span>1</span><div><h3>名称与数据结构</h3><small>日常只需要确认名称、Topic 和 Struct；代码名称会用于生成 set/get API。</small></div></header>
+        <div className="contract-status-strip"><span className={`contract-status ${form.status}`}>{form.status}</span><b>{form.contractVersion}</b>{form.supersedesContractId && <small>新版本草稿 · 自动关联旧契约</small>}</div>
+        <div className="codegen-form-grid">
+          <label>契约名称<input aria-label="Topic 名称" disabled={contentLocked} value={form.name} onChange={(event) => { const name = event.target.value; const previousAuto = semanticIdentifier(form.name); setForm({ ...form, name, semanticName: !form.semanticName || form.semanticName === previousAuto ? semanticIdentifier(name) : form.semanticName }); }} placeholder="平台运动状态" /></label>
+          <label>代码名称<input disabled={contentLocked} value={form.semanticName} onChange={(event) => setForm({ ...form, semanticName: semanticIdentifier(event.target.value) })} placeholder="platform_state" /><small>生成 pv_set_platform_state / pv_get_platform_state</small></label>
+          <label>Topic 路径<input disabled={contentLocked} value={form.topicPath} onChange={(event) => setForm({ ...form, topicPath: event.target.value })} placeholder="$RTRun 或 radar.track.state" /></label>
+          <label>负责人<input disabled={contentLocked} value={form.owner} onChange={(event) => setForm({ ...form, owner: event.target.value })} placeholder="model-integration-team" /><small>提交评审时必填</small></label>
+          <label>版本<input disabled={contentLocked} value={form.contractVersion} onChange={(event) => setForm({ ...form, contractVersion: event.target.value })} placeholder="1.0.0" /></label>
+          <label className="topic-type-search">搜索数据结构<input aria-label="搜索 Topic 数据结构" value={typeSearch} onChange={(event) => setTypeSearch(event.target.value)} placeholder="输入 Struct 名称或 Header 路径" /></label>
+          <label className="topic-type-select">绑定 Struct<select disabled={contentLocked} aria-label="Topic 数据结构" value={form.typeId} onChange={(event) => setForm({ ...form, typeId: event.target.value })}><option value="">选择数据结构</option>{structOptions.map((type) => <option key={type.id} value={type.id}>{type.qualifiedName} · {type.layout?.size === undefined ? "未知大小" : `${type.layout.size} B`}</option>)}</select></label>
+        </div>
+        {selectedType ? <div className="topic-struct-preview">
+          <div><span className={eligible ? "status-ok" : "status-error"}>{eligible ? "布局可生成" : `${draftDiagnostics.length} 个阻断问题`}</span><b>{selectedType.qualifiedName}</b><small>{selectedType.file}</small></div>
+          <dl><dt>大小</dt><dd>{selectedType.layout?.size === undefined ? "未知" : `${selectedType.layout.size} B`}</dd><dt>对齐</dt><dd>{selectedType.layout?.alignment ?? "未知"}</dd><dt>字段</dt><dd>{selectedType.fields.length}</dd><dt>Pack</dt><dd>{selectedType.pack ?? "默认"}</dd></dl>
+          <button className="inline-action" onClick={() => onOpenProtocolType(selectedType.id)}>打开数据结构</button>
+        </div> : <p className="include-path-empty">先选择一个 Struct，系统会检查布局和运行期类型。</p>}
+      </section>
+
+      <section className="codegen-card topic-delivery-card">
+        <header><span>2</span><div><h3>运行时约定</h3><small>只保留真正影响生成客户端行为的三个参数。</small></div></header>
+        <div className="codegen-form-grid">
+          <label>发布周期（ms）<input disabled={contentLocked} value={form.publicationPeriodMs} onChange={(event) => setForm({ ...form, publicationPeriodMs: event.target.value })} inputMode="numeric" /><small>项目选择“发布”后，后台线程按此周期发送最新值</small></label>
+          <label>缓存有效期（ms）<input disabled={contentLocked} value={form.cacheTtlMs} onChange={(event) => setForm({ ...form, cacheTtlMs: event.target.value })} inputMode="numeric" /><small>0 表示缓存不过期</small></label>
+          <label>数据保护<select disabled={contentLocked} value={form.wireFormat} onChange={(event) => setForm({ ...form, wireFormat: event.target.value as TopicWireFormat })}><option value="protovault-framed-v1">校验帧（推荐）</option><option value="raw-struct">原始 Struct（同 ABI）</option></select><small>校验帧会检查 Topic ID、长度和 Schema Hash</small></label>
+          <label className="topic-notes-field">备注<textarea value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="业务含义、兼容边界、发布约束……" /></label>
+        </div>
+      </section>
+
+      <section className="codegen-card codegen-preview-card topic-validation-card">
+        <header><span>3</span><div><h3>下一步</h3><small>用明确按钮推进生命周期，不再手动选择状态。</small></div></header>
+        <div className={eligible && form.status === "approved" ? "codegen-ready" : "codegen-blocked"}><b>{!eligible ? "DataContract 尚不可生成" : form.status === "approved" ? "DataContract 已批准" : `当前状态：${form.status}`}</b><span>{selectedType?.qualifiedName ?? "未绑定数据结构"}</span>{selectedTopic?.schemaHash && <code>Schema {selectedTopic.schemaHash.slice(0, 16)}…</code>}</div>
+        {draftDiagnostics.length > 0 && <ul className="codegen-diagnostics">{draftDiagnostics.map((message) => <li className="error" key={message}>{message}</li>)}</ul>}
+        {selectedType && selectedType.fields.length > 0 && <div className="topic-field-preview"><h4>载荷字段</h4>{selectedType.fields.slice(0, 8).map((field) => <div key={field.id}><code>{field.type}</code><b>{field.name}</b><span>{field.note || "—"}</span></div>)}{selectedType.fields.length > 8 && <small>另有 {selectedType.fields.length - 8} 个字段</small>}</div>}
+        <div className="network-form-actions topic-primary-actions">
+          {form.status === "draft" && <button aria-label={selectedTopic ? "保存 Topic" : "创建 Topic"} disabled={busy || !form.name.trim() || !form.semanticName.trim() || !form.topicPath.trim() || !form.typeId} onClick={() => void saveTopic("draft")}>{selectedTopic ? "保存草稿" : "创建 DataContract"}</button>}
+          {form.status === "draft" && <button disabled={busy || !eligible || !form.owner.trim()} onClick={() => void saveTopic("review")}>提交评审</button>}
+          {form.status === "review" && <button disabled={busy || !eligible} onClick={() => void saveTopic("approved")}>批准并开放给项目</button>}
+          {form.status === "review" && <button disabled={busy} onClick={() => void saveTopic("draft")}>退回修改</button>}
+          {form.status === "approved" && <button onClick={onOpenCodegen}>进入项目配置 →</button>}
+          {selectedTopic && (form.status === "approved" || form.status === "deprecated") && <button onClick={() => onCreateVersion(selectedTopic)}>复制为新版本</button>}
+          {form.status === "approved" && <button className="danger" disabled={busy} onClick={() => void saveTopic("deprecated")}>废止</button>}
+          {selectedTopic && form.status === "draft" && <button className="danger" disabled={busy} onClick={() => void deleteTopic()}>删除草稿</button>}
+        </div>
+      </section>
     </div>
-
-    {mode === "nodes" && <div className="network-grid">
-      <form className="network-form" onSubmit={(event) => void submitNode(event)}>
-        <h3>{editingNodeId ? "编辑节点" : "创建节点"}</h3>
-        <label>名称<input value={nodeForm.name} onChange={(event) => setNodeForm({ ...nodeForm, name: event.target.value })} placeholder="RadarModel" /></label>
-        <label>类型<select value={nodeForm.kind} onChange={(event) => setNodeForm({ ...nodeForm, kind: event.target.value as NetworkNodeKind })}>{NETWORK_NODE_KIND_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <label>角色<input value={nodeForm.role} onChange={(event) => setNodeForm({ ...nodeForm, role: event.target.value })} placeholder="生产雷达原始数据" /></label>
-        <label>分系统<input value={nodeForm.subsystem} onChange={(event) => setNodeForm({ ...nodeForm, subsystem: event.target.value })} placeholder="Radar" /></label>
-        <label>主机<input value={nodeForm.host} onChange={(event) => setNodeForm({ ...nodeForm, host: event.target.value })} placeholder="sim-host-01" /></label>
-        <label>进程<input value={nodeForm.process} onChange={(event) => setNodeForm({ ...nodeForm, process: event.target.value })} placeholder="radar_model.exe" /></label>
-        <label>硬件画像<textarea value={nodeForm.hardwareProfile} onChange={(event) => setNodeForm({ ...nodeForm, hardwareProfile: event.target.value })} placeholder="CPU/GPU/网卡/内存…" /></label>
-        <label>软件画像<textarea value={nodeForm.softwareProfile} onChange={(event) => setNodeForm({ ...nodeForm, softwareProfile: event.target.value })} placeholder="运行时/线程/队列/容器…" /></label>
-        <label>备注<textarea value={nodeForm.notes} onChange={(event) => setNodeForm({ ...nodeForm, notes: event.target.value })} /></label>
-        <div className="network-form-actions">
-          <button disabled={busy || !nodeForm.name.trim()}>{editingNodeId ? "保存节点" : "添加节点"}</button>
-          {editingNodeId && <button type="button" onClick={resetNodeForm}>取消编辑</button>}
-        </div>
-      </form>
-      <NetworkTable title="节点列表" emptyText="还没有网络节点。">
-        {workspace.network.nodes.map((node) => <tr key={node.id}>
-          <td><b>{node.name}</b><small>{NETWORK_NODE_KIND_OPTIONS.find((option) => option.value === node.kind)?.label ?? node.kind}</small></td>
-          <td>{node.subsystem || "—"}</td>
-          <td>{node.host || "—"}</td>
-          <td>出 {node.outgoingLinkCount} / 入 {node.incomingLinkCount}</td>
-          <td>{formatBandwidth(node.outgoingBandwidthBps)} / {formatBandwidth(node.incomingBandwidthBps)}</td>
-          <td><button onClick={() => editNode(node)}>编辑</button><button className="danger" onClick={() => void deleteNode(node)}>删除</button></td>
-        </tr>)}
-      </NetworkTable>
-    </div>}
-
-    {mode === "links" && <div className="network-grid">
-      <form className="network-form" onSubmit={(event) => void submitLink(event)}>
-        <h3>{editingLinkId ? "编辑链路" : "创建链路"}</h3>
-        <label>名称<input value={linkForm.name} onChange={(event) => setLinkForm({ ...linkForm, name: event.target.value })} placeholder="Radar DDS Stream" /></label>
-        <label>源节点<select value={linkForm.fromNodeId} onChange={(event) => setLinkForm({ ...linkForm, fromNodeId: event.target.value })}>{workspace.network.nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}</select></label>
-        <label>目标节点<select value={linkForm.toNodeId} onChange={(event) => setLinkForm({ ...linkForm, toNodeId: event.target.value })}>{workspace.network.nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}</select></label>
-        <label>传输<select value={linkForm.transport} onChange={(event) => setLinkForm({ ...linkForm, transport: event.target.value as NetworkTransportKind })}>{NETWORK_TRANSPORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <label>Endpoint<input value={linkForm.endpoint} onChange={(event) => setLinkForm({ ...linkForm, endpoint: event.target.value })} placeholder="topic / port / queue / file" /></label>
-        <label>延迟预算 ms<input value={linkForm.latencyBudgetMs} onChange={(event) => setLinkForm({ ...linkForm, latencyBudgetMs: event.target.value })} inputMode="decimal" /></label>
-        <label>带宽上限 Mbps<input value={linkForm.bandwidthLimitMbps} onChange={(event) => setLinkForm({ ...linkForm, bandwidthLimitMbps: event.target.value })} inputMode="decimal" /></label>
-        <label className="checkbox-row"><input type="checkbox" checked={linkForm.critical} onChange={(event) => setLinkForm({ ...linkForm, critical: event.target.checked })} /> 关键链路</label>
-        <label>备注<textarea value={linkForm.notes} onChange={(event) => setLinkForm({ ...linkForm, notes: event.target.value })} /></label>
-        <div className="network-form-actions">
-          <button disabled={busy || workspace.network.nodes.length < 2 || !linkForm.name.trim()}>{editingLinkId ? "保存链路" : "添加链路"}</button>
-          {editingLinkId && <button type="button" onClick={() => resetLinkForm()}>取消编辑</button>}
-        </div>
-      </form>
-      <NetworkTable title="链路列表" emptyText="至少创建两个节点后再添加链路。">
-        {workspace.network.links.map((link) => <tr key={link.id}>
-          <td><b>{link.name}</b><small>{NETWORK_TRANSPORT_OPTIONS.find((option) => option.value === link.transport)?.label ?? link.transport}</small></td>
-          <td>{link.fromNodeName ?? link.fromNodeId} → {link.toNodeName ?? link.toNodeId}</td>
-          <td>{link.endpoint || "—"}</td>
-          <td>{link.bindingCount} 个协议</td>
-          <td>{formatBandwidth(link.estimatedBandwidthBps)}</td>
-          <td><button onClick={() => editLink(link)}>编辑</button><button className="danger" onClick={() => void deleteLink(link)}>删除</button></td>
-        </tr>)}
-      </NetworkTable>
-    </div>}
-
-    {mode === "bindings" && <div className="network-grid">
-      <form className="network-form" onSubmit={(event) => void submitBinding(event)}>
-        <h3>{editingBindingId ? "编辑协议绑定" : "创建协议绑定"}</h3>
-        <label>名称<input value={bindingForm.name} onChange={(event) => setBindingForm({ ...bindingForm, name: event.target.value })} placeholder="RadarFrame@50Hz" /></label>
-        <label>链路<select value={bindingForm.linkId} onChange={(event) => setBindingForm({ ...bindingForm, linkId: event.target.value })}>{workspace.network.links.map((link) => <option key={link.id} value={link.id}>{link.name}</option>)}</select></label>
-        <label>协议类型<select value={bindingForm.typeId} onChange={(event) => setBindingForm({ ...bindingForm, typeId: event.target.value })}>{workspace.types.map((type) => <option key={type.id} value={type.id}>{type.qualifiedName}</option>)}</select></label>
-        <label>业务数据名<input value={bindingForm.dataName} onChange={(event) => setBindingForm({ ...bindingForm, dataName: event.target.value })} placeholder="detections" /></label>
-        <label>频率 Hz<input value={bindingForm.frequencyHz} onChange={(event) => setBindingForm({ ...bindingForm, frequencyHz: event.target.value })} inputMode="decimal" /></label>
-        <label>批量大小<input value={bindingForm.batchSize} onChange={(event) => setBindingForm({ ...bindingForm, batchSize: event.target.value })} inputMode="numeric" /></label>
-        <label title="把平均吞吐放大为峰值吞吐，1.0 表示无突发；例如 1.8 表示按平均值的 1.8 倍预留链路压力。">峰值系数<input value={bindingForm.peakMultiplier} onChange={(event) => setBindingForm({ ...bindingForm, peakMultiplier: event.target.value })} inputMode="decimal" /><small>平均吞吐的放大倍率，1.0 表示不放大。</small></label>
-        <label>关键等级<select value={bindingForm.criticality} onChange={(event) => setBindingForm({ ...bindingForm, criticality: event.target.value as ProtocolBindingCriticality })}>{PROTOCOL_BINDING_CRITICALITY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <label>备注<textarea value={bindingForm.notes} onChange={(event) => setBindingForm({ ...bindingForm, notes: event.target.value })} /></label>
-        <div className="network-form-actions">
-          <button disabled={busy || workspace.network.links.length === 0 || workspace.types.length === 0 || !bindingForm.name.trim()}>{editingBindingId ? "保存绑定" : "添加绑定"}</button>
-          {editingBindingId && <button type="button" onClick={() => resetBindingForm()}>取消编辑</button>}
-        </div>
-      </form>
-      <NetworkTable title="协议绑定列表" emptyText="创建链路后，把协议类型绑定到链路上。">
-        {workspace.network.bindings.map((binding) => <tr key={binding.id}>
-          <td><b>{binding.name}</b><small>{binding.dataName || "未命名业务数据"}</small></td>
-          <td>{binding.linkName ?? binding.linkId}</td>
-          <td><button className="link-button" onDoubleClick={() => onOpenProtocolType(binding.typeId)} onClick={() => onOpenProtocolType(binding.typeId)}>{binding.protocolName ?? binding.typeId}</button></td>
-          <td>{binding.payloadSize === undefined ? "未知" : formatBytes(binding.payloadSize)} · {binding.frequencyHz} Hz</td>
-          <td>{formatBandwidth(binding.estimatedBandwidthBps)}</td>
-          <td><button onClick={() => editBinding(binding)}>编辑</button><button className="danger" onClick={() => void deleteBinding(binding)}>删除</button></td>
-        </tr>)}
-      </NetworkTable>
-    </div>}
-
-    {mode === "flows" && <div className="network-grid flow-grid">
-      <div className="flow-sidebar">
-        <form className="network-form" onSubmit={(event) => void submitFlowView(event)}>
-          <h3>{editingFlowViewId ? "编辑视图" : "创建视图"}</h3>
-          <label>名称<input value={flowViewForm.name} onChange={(event) => setFlowViewForm({ ...flowViewForm, name: event.target.value })} placeholder="目标跟踪闭环" /></label>
-          <label>过滤条件<input value={flowViewForm.filter} onChange={(event) => setFlowViewForm({ ...flowViewForm, filter: event.target.value })} placeholder="radar track critical" /></label>
-          <label>说明<textarea value={flowViewForm.description} onChange={(event) => setFlowViewForm({ ...flowViewForm, description: event.target.value })} placeholder="这个视角想回答什么问题？" /></label>
-          <div className="network-form-actions">
-            <button disabled={busy || !flowViewForm.name.trim()}>{editingFlowViewId ? "保存视图" : "添加视图"}</button>
-            {editingFlowViewId && <button type="button" onClick={resetFlowViewForm}>取消编辑</button>}
-          </div>
-        </form>
-        <div className="flow-view-list">
-          {flowViews.map((view) => {
-            const stored = workspace.network.views.some((item) => item.id === view.id);
-            return <article className={view.id === selectedFlowView.id ? "active" : ""} key={view.id}>
-              <button onClick={() => onSelectedFlowViewChange(view.id)}>
-                <b>{view.name}</b>
-                <small>{flowViewSourceLabel(view.source)}{view.filter ? ` · ${view.filter}` : ""}</small>
-              </button>
-              {stored && <div>
-                <button onClick={() => editFlowView(view)}>编辑</button>
-                <button className="danger" onClick={() => void deleteFlowView(view)}>删除</button>
-              </div>}
-            </article>;
-          })}
-        </div>
-      </div>
-      <FlowViewPanel view={selectedFlowView} analysis={selectedFlowAnalysis} onGenerateReport={() => onGenerateFlowReport(selectedFlowView.id)} onOpenProtocolType={onOpenProtocolType} />
-    </div>}
-
-    {mode === "flow-canvas" && <FlowCanvasView
-      workspace={workspace}
-      flowViews={flowViews}
-      selectedFlowView={selectedFlowView}
-      analysis={selectedFlowAnalysis}
-      onSelectFlowView={onSelectedFlowViewChange}
-      onEditLink={editLink}
-      onEditBinding={editBinding}
-      onGenerateReport={() => onGenerateFlowReport(selectedFlowView.id)}
-      onOpenProtocolType={onOpenProtocolType}
-    />}
-
   </section>;
 }
 
-type FlowCanvasRisk = "normal" | "warning" | "critical";
-type FlowCanvasRow = {
-  link: WorkspaceNetworkLinkView;
-  source?: WorkspaceNetworkNodeView;
-  target?: WorkspaceNetworkNodeView;
-  bindings: WorkspaceProtocolBindingView[];
-  risk: FlowCanvasRisk;
-  y: number;
-  sourceY: number;
-  targetY: number;
-};
+function TopicContractInspector({ workspace, selectedTopicId }: { workspace: WorkspaceView; selectedTopicId: string | null }): React.JSX.Element {
+  const topic = workspace.network.topics.find((item) => item.id === selectedTopicId);
+  const type = topic ? workspace.types.find((item) => item.id === topic.typeId) : undefined;
+  const bindingCount = topic ? workspace.network.bindings.filter((binding) => binding.topicId === topic.id).length : 0;
+  const profileCount = topic ? workspace.network.gatewayProfiles.filter((profile) => profile.topicSelections.some((selection) => selection.topicId === topic.id)).length + workspace.network.clientLibraryProfiles.filter((profile) => profile.topicSelections.some((selection) => selection.topicId === topic.id)).length : 0;
+  return <>
+    <dl>
+      <dt>DataContract</dt><dd>{topic ? `${topic.semanticName} v${topic.contractVersion}` : "未保存草稿"}</dd>
+      <dt>状态</dt><dd>{topic?.status ?? "draft"}</dd>
+      <dt>Owner</dt><dd>{topic?.owner ?? "尚未指定"}</dd>
+      <dt>Topic</dt><dd>{topic?.topicPath ?? "未保存草稿"}</dd>
+      <dt>协议</dt><dd>{topic?.protocolName ?? type?.qualifiedName ?? "尚未绑定"}</dd>
+      <dt>大小</dt><dd>{type?.layout?.size === undefined ? "—" : `${type.layout.size} B`}</dd>
+      <dt>Wire</dt><dd>{topic?.wireFormat ?? "尚未保存"}</dd>
+      <dt>队列</dt><dd>{topic ? `${topic.queueDepth} · ${topic.overflowPolicy}` : "尚未保存"}</dd>
+      <dt>发布/缓存</dt><dd>{topic ? `${topic.publicationPeriodMs} / ${topic.cacheTtlMs} ms` : "尚未保存"}</dd>
+      <dt>链路绑定</dt><dd>{bindingCount}</dd>
+      <dt>生成配置</dt><dd>{profileCount}</dd>
+    </dl>
+    {topic && <section className="inspector-section"><h3>生成资格</h3><p className={topic.eligible ? "status-ok" : "status-error"}>{topic.eligible ? "通过" : topic.diagnostics[0] ?? "不可生成"}</p></section>}
+  </>;
+}
 
-function FlowCanvasView({ workspace, flowViews, selectedFlowView, analysis, onSelectFlowView, onEditLink, onEditBinding, onGenerateReport, onOpenProtocolType }: {
+function JOSimCodegenView({ workspace, selectedProfileId, loading, onWorkspaceChange, onSelectProfile, onDirtyChange, onNotice, onRequestConfirm }: {
   workspace: WorkspaceView;
-  flowViews: WorkspaceFlowView[];
-  selectedFlowView: WorkspaceFlowView;
-  analysis: FlowViewAnalysis;
-  onSelectFlowView(viewId: string): void;
-  onEditLink(link: WorkspaceNetworkLinkView): void;
-  onEditBinding(binding: WorkspaceProtocolBindingView): void;
-  onGenerateReport(): void;
-  onOpenProtocolType(typeId: string): void;
+  selectedProfileId: string | null;
+  loading: boolean;
+  onWorkspaceChange(workspace: WorkspaceView): void;
+  onSelectProfile(profileId: string | null): void;
+  onDirtyChange(dirty: boolean): void;
+  onNotice(message: string): void;
+  onRequestConfirm(dialog: ConfirmDialogState): Promise<boolean>;
 }): React.JSX.Element {
-  const nodeById = React.useMemo(() => new Map(workspace.network.nodes.map((node) => [node.id, node])), [workspace.network.nodes]);
-  const bindingsByLink = React.useMemo(() => {
-    const result = new Map<string, WorkspaceProtocolBindingView[]>();
-    for (const binding of analysis.bindings) {
-      const current = result.get(binding.linkId) ?? [];
-      current.push(binding);
-      result.set(binding.linkId, current);
-    }
-    return result;
-  }, [analysis.bindings]);
-  const maxBandwidth = Math.max(1, ...analysis.links.map((link) => link.estimatedBandwidthBps));
-  const topOffset = 112;
-  const stageWidth = 760;
-  const sourceX = 22;
-  const nodeWidth = 170;
-  const payloadX = 250;
-  const payloadWidth = 260;
-  const targetX = 574;
-  const layout = React.useMemo(() => deriveFlowCanvasLayout(analysis.links), [analysis.links]);
-  const layoutLinkById = React.useMemo(() => new Map(layout.links.map((link) => [link.id, link])), [layout.links]);
-  const rows = React.useMemo<FlowCanvasRow[]>(() => analysis.links.map((link) => {
-    const bindings = bindingsByLink.get(link.id) ?? [];
-    const linkLayout = layoutLinkById.get(link.id);
-    return {
-      link,
-      source: nodeById.get(link.fromNodeId),
-      target: nodeById.get(link.toNodeId),
-      bindings,
-      risk: flowCanvasRisk(link, bindings),
-      y: linkLayout?.y ?? topOffset,
-      sourceY: linkLayout?.sourceY ?? topOffset,
-      targetY: linkLayout?.targetY ?? topOffset
-    };
-  }), [analysis.links, bindingsByLink, layoutLinkById, nodeById]);
-  const rowByLinkId = React.useMemo(() => new Map(rows.map((row) => [row.link.id, row])), [rows]);
-  const stageHeight = layout.height;
-  const [selectedLinkId, setSelectedLinkId] = React.useState<string | null>(rows[0]?.link.id ?? null);
+  const selectedProfile = workspace.network.gatewayProfiles.find((profile) => profile.id === selectedProfileId) ?? null;
+  const baseline = React.useMemo(() => selectedProfile ? formFromGatewayProfile(selectedProfile) : emptyGatewayProfileForm(), [selectedProfile, selectedProfileId]);
+  const [form, setForm] = React.useState<GatewayProfileFormState>(baseline);
+  const [pending, setPending] = React.useState(false);
+  const [preview, setPreview] = React.useState<GatewayGenerationPreview | null>(null);
+
   React.useEffect(() => {
-    if (!rows.some((row) => row.link.id === selectedLinkId)) {
-      setSelectedLinkId(rows[0]?.link.id ?? null);
-    }
-  }, [rows, selectedLinkId]);
-  const selectedRow = rows.find((row) => row.link.id === selectedLinkId) ?? rows[0];
+    setForm(baseline);
+    setPreview(null);
+  }, [baseline, selectedProfileId]);
 
-  if (rows.length === 0) {
-    return <section className="flow-canvas-empty" aria-label="数据流画布">
-      <div>
-        <p className="eyebrow">DATA FLOW CANVAS</p>
-        <h3>{selectedFlowView.name}</h3>
-        <p>当前视图没有匹配到通信链路。可以调整 FlowView 过滤条件，或先在“节点 / 链路 / 协议绑定”中补充网络事实。</p>
-      </div>
-      <div className="flow-canvas-toolbar">
-        <select aria-label="数据流画布视图" value={selectedFlowView.id} onChange={(event) => onSelectFlowView(event.target.value)}>
-          {flowViews.map((view) => <option key={view.id} value={view.id}>{view.name}</option>)}
-        </select>
-        <button className="inline-action" onClick={onGenerateReport}>生成视图报告</button>
-      </div>
-    </section>;
+  const dirty = JSON.stringify(form) !== JSON.stringify(baseline);
+  React.useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
+
+  const selectionByTopic = React.useMemo(() => new Map(form.topicSelections.map((selection) => [selection.topicId, selection])), [form.topicSelections]);
+  const selectedTopics = workspace.network.topics.filter((topic) => selectionByTopic.has(topic.id));
+  const readySelectedTopics = selectedTopics.filter((topic) => topic.eligible);
+
+  function updateTopicSelection(topicId: string, selected: boolean): void {
+    setForm((current) => ({
+      ...current,
+      topicSelections: selected
+        ? [...current.topicSelections.filter((item) => item.topicId !== topicId), { topicId, direction: "receive" }]
+        : current.topicSelections.filter((item) => item.topicId !== topicId)
+    }));
+    setPreview(null);
   }
 
-  return <section className="flow-canvas-view" aria-label="数据流画布">
-    <div className="flow-canvas-header">
-      <div>
-        <p className="eyebrow">DATA FLOW CANVAS</p>
-        <h3>{selectedFlowView.name}</h3>
-        <p>{selectedFlowView.description || "按生产节点 → 链路 / 协议载荷 → 消费节点的方向展示数据流，线宽表示估算带宽，流光表示方向。"}</p>
-      </div>
-      <div className="flow-canvas-toolbar">
-        <select aria-label="数据流画布视图" value={selectedFlowView.id} onChange={(event) => onSelectFlowView(event.target.value)}>
-          {flowViews.map((view) => <option key={view.id} value={view.id}>{view.name}</option>)}
-        </select>
-        <button className="inline-action" onClick={onGenerateReport}>生成视图报告</button>
-      </div>
+  function updateTopicDirection(topicId: string, direction: GatewayTopicDirection): void {
+    setForm((current) => ({
+      ...current,
+      topicSelections: current.topicSelections.map((selection) => selection.topicId === topicId ? { ...selection, direction } : selection)
+    }));
+    setPreview(null);
+  }
+
+  async function saveProfile(): Promise<WorkspaceGatewayProfileView | null> {
+    if (pending || loading) return null;
+    setPending(true);
+    try {
+      const payload = {
+        workspaceRoot: workspace.rootPath,
+        ...form,
+        nodeId: form.nodeId || undefined,
+        workerThreads: Number(form.workerThreads)
+      };
+      const result = selectedProfile
+        ? await window.protoVault.updateGatewayProfile({ ...payload, profileId: selectedProfile.id })
+        : await window.protoVault.createGatewayProfile(payload);
+      onWorkspaceChange(result);
+      const nextProfile = selectedProfile
+        ? result.network.gatewayProfiles.find((profile) => profile.id === selectedProfile.id) ?? null
+        : result.network.gatewayProfiles.find((profile) => !workspace.network.gatewayProfiles.some((before) => before.id === profile.id)) ?? null;
+      if (nextProfile) onSelectProfile(nextProfile.id);
+      onDirtyChange(false);
+      onNotice(`已保存 Gateway Profile：${form.name}`);
+      return nextProfile;
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : String(error));
+      return null;
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const saveProfileEvent = useEventCallback(saveProfile);
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveProfileEvent();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saveProfileEvent]);
+
+  async function previewProject(): Promise<void> {
+    const profile = await saveProfile();
+    if (!profile) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.previewJosimGatewayProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
+      setPreview(result);
+      onNotice(result.ready ? "Gateway 工程预检查通过。" : "预检查发现阻断问题，请查看生成诊断。");
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function generateProject(): Promise<void> {
+    const profile = await saveProfile();
+    if (!profile) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.generateJosimGatewayProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
+      setPreview(result);
+      onNotice(`已生成 ${result.writtenFiles.length} 个文件；保留 ${result.preservedUserFiles.length} 个用户文件。`);
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function deleteProfile(): Promise<void> {
+    if (!selectedProfile || !await onRequestConfirm({ title: "删除 Gateway Profile", message: `确认删除 ${selectedProfile.name}？`, detail: "只删除生成配置，不会删除已经输出的工程。", confirmLabel: "删除", danger: true })) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.deleteGatewayProfile({ workspaceRoot: workspace.rootPath, profileId: selectedProfile.id });
+      onWorkspaceChange(result);
+      onSelectProfile(result.network.gatewayProfiles[0]?.id ?? null);
+      onDirtyChange(false);
+      onNotice(`已删除 Gateway Profile：${selectedProfile.name}`);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const busy = pending || loading;
+  return <section className="josim-codegen-view" aria-label="JOSim Gateway 生成工作台">
+    <div className="codegen-hero">
+      <div><p className="eyebrow">JOSIM GATEWAY CODEGEN</p><h2>{selectedProfile ? "编辑生成配置" : "创建 Gateway 工程"}</h2><p>选择一组强类型 Topic，生成链接 JOSimGateway 的 Host、稳定 C ABI 处理 DLL 和可重复构建的 CMake 项目。</p></div>
+      <div className="network-kpis"><span><b>{form.topicSelections.length}</b><small>已选 Topic</small></span><span><b>{readySelectedTopics.length}</b><small>可生成</small></span><span><b>{form.workerThreads}</b><small>工作线程</small></span></div>
     </div>
 
-    <div className="flow-canvas-kpis">
-      <span><b>{analysis.nodes.length}</b><small>实体节点</small></span>
-      <span><b>{analysis.links.length}</b><small>通信链路</small></span>
-      <span><b>{analysis.bindings.length}</b><small>协议载荷</small></span>
-      <span><b>{formatBandwidth(analysis.totalBandwidthBps)}</b><small>估算总量</small></span>
-    </div>
-
-    <div className="flow-canvas-shell">
-      <div className="flow-canvas-stage-wrap">
-        <div className="flow-canvas-stage" style={{ width: `${stageWidth}px`, height: `${stageHeight}px` }}>
-          <div className="flow-canvas-column-label source">生产节点</div>
-          <div className="flow-canvas-column-label payload">链路 / 协议载荷</div>
-          <div className="flow-canvas-column-label target">消费节点</div>
-          <svg className="flow-canvas-svg" viewBox={`0 0 ${stageWidth} ${stageHeight}`} role="img" aria-label={`${selectedFlowView.name} 数据流连线`}>
-            <defs>
-              <marker id="flow-arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="strokeWidth">
-                <path d="M2,2 L10,6 L2,10 Z" />
-              </marker>
-            </defs>
-            {rows.map((row) => {
-              const strokeWidth = flowCanvasStrokeWidth(row.link.estimatedBandwidthBps, maxBandwidth);
-              const selected = row.link.id === selectedRow?.link.id;
-              const path = `M ${sourceX + nodeWidth} ${row.sourceY} C ${sourceX + nodeWidth + 32} ${row.sourceY}, ${payloadX - 40} ${row.y}, ${payloadX} ${row.y} M ${payloadX + payloadWidth} ${row.y} C ${payloadX + payloadWidth + 40} ${row.y}, ${targetX - 32} ${row.targetY}, ${targetX} ${row.targetY}`;
-              return <g key={row.link.id} className={`flow-canvas-edge ${row.risk}${selected ? " selected" : ""}`}>
-                <path
-                  d={path}
-                  strokeWidth={strokeWidth}
-                  onClick={() => setSelectedLinkId(row.link.id)}
-                />
-                <path
-                  className="pulse"
-                  d={path}
-                  strokeWidth={Math.max(2, strokeWidth * 0.32)}
-                  onClick={() => setSelectedLinkId(row.link.id)}
-                />
-              </g>;
-            })}
-          </svg>
-          {layout.sources.map((nodeLayout) => {
-            const connectedRows = nodeLayout.linkIds.map((linkId) => rowByLinkId.get(linkId)).filter((row): row is FlowCanvasRow => Boolean(row));
-            const primaryRow = connectedRows.find((row) => row.link.id === selectedLinkId) ?? connectedRows[0];
-            const source = primaryRow?.source;
-            const selected = connectedRows.some((row) => row.link.id === selectedLinkId);
-            const risk = combinedFlowCanvasRisk(connectedRows);
-            return primaryRow ? <button
-              key={`source:${nodeLayout.id}`}
-              aria-label={`生产节点 ${source?.name ?? primaryRow.link.fromNodeName ?? nodeLayout.id}`}
-              className={`flow-node-card source ${risk}${selected ? " selected" : ""}`}
-              style={{ left: sourceX, top: nodeLayout.y - 42, width: nodeWidth }}
-              onClick={() => setSelectedLinkId(primaryRow.link.id)}
-              onDoubleClick={() => onEditLink(primaryRow.link)}
-            >
-              <b>{source?.name ?? primaryRow.link.fromNodeName ?? nodeLayout.id}</b>
-              <small>{source ? `${networkNodeKindLabel(source.kind)} · ${source.subsystem || "未分系统"}` : "未知源节点"}</small>
-              <span>发往 {new Set(connectedRows.map((row) => row.link.toNodeId)).size} 个节点 · 出 {formatBandwidth(source?.outgoingBandwidthBps ?? connectedRows.reduce((sum, row) => sum + row.link.estimatedBandwidthBps, 0))}</span>
-            </button> : null;
-          })}
-          {rows.map((row) => <React.Fragment key={row.link.id}>
-            <div
-              className={`flow-payload-stack ${row.risk}${row.link.id === selectedRow?.link.id ? " selected" : ""}`}
-              style={{ left: payloadX, top: row.y - 50, width: payloadWidth }}
-              onClick={() => setSelectedLinkId(row.link.id)}
-            >
-              <button className="flow-link-chip" onDoubleClick={() => onEditLink(row.link)}>
-                <b>{row.link.name}</b>
-                <small>{networkTransportLabel(row.link.transport)} · {formatBandwidth(row.link.estimatedBandwidthBps)}{row.link.bandwidthLimitMbps ? ` / ${row.link.bandwidthLimitMbps} Mbps` : ""}</small>
-              </button>
-              <div className="flow-payload-chips">
-                {row.bindings.length === 0
-                  ? <span className="empty">暂无协议载荷</span>
-                  : row.bindings.slice(0, 4).map((binding) => <button key={binding.id} title="点击打开协议，双击编辑协议绑定" onClick={(event) => { event.stopPropagation(); onOpenProtocolType(binding.typeId); }} onDoubleClick={(event) => { event.stopPropagation(); onEditBinding(binding); }}>
-                    {binding.protocolName ?? binding.name}
-                    <small>{binding.frequencyHz} Hz · {formatBandwidth(binding.estimatedBandwidthBps)}</small>
-                  </button>)}
-                {row.bindings.length > 4 && <span className="more">+{row.bindings.length - 4}</span>}
-              </div>
-            </div>
-          </React.Fragment>)}
-          {layout.targets.map((nodeLayout) => {
-            const connectedRows = nodeLayout.linkIds.map((linkId) => rowByLinkId.get(linkId)).filter((row): row is FlowCanvasRow => Boolean(row));
-            const primaryRow = connectedRows.find((row) => row.link.id === selectedLinkId) ?? connectedRows[0];
-            const target = primaryRow?.target;
-            const selected = connectedRows.some((row) => row.link.id === selectedLinkId);
-            const risk = combinedFlowCanvasRisk(connectedRows);
-            return primaryRow ? <button
-              key={`target:${nodeLayout.id}`}
-              aria-label={`消费节点 ${target?.name ?? primaryRow.link.toNodeName ?? nodeLayout.id}`}
-              className={`flow-node-card target ${risk}${selected ? " selected" : ""}`}
-              style={{ left: targetX, top: nodeLayout.y - 42, width: nodeWidth }}
-              onClick={() => setSelectedLinkId(primaryRow.link.id)}
-              onDoubleClick={() => onEditLink(primaryRow.link)}
-            >
-              <b>{target?.name ?? primaryRow.link.toNodeName ?? nodeLayout.id}</b>
-              <small>{target ? `${networkNodeKindLabel(target.kind)} · ${target.subsystem || "未分系统"}` : "未知目标节点"}</small>
-              <span>接收 {connectedRows.length} 条链路 · 入 {formatBandwidth(target?.incomingBandwidthBps ?? connectedRows.reduce((sum, row) => sum + row.link.estimatedBandwidthBps, 0))}</span>
-            </button> : null;
-          })}
+    <div className="codegen-step-grid">
+      <section className="codegen-card codegen-config-card">
+        <header><span>1</span><div><h3>工程与运行目标</h3><small>Ctrl+S 保存 Profile，不会直接覆盖输出工程。</small></div></header>
+        <div className="codegen-form-grid">
+          <label>Profile 名称<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+          <label>工程名称<input value={form.projectName} onChange={(event) => setForm({ ...form, projectName: event.target.value })} /></label>
+          <label>处理 DLL<input value={form.dllName} onChange={(event) => setForm({ ...form, dllName: event.target.value })} /></label>
+          <label>C++ Namespace<input value={form.cppNamespace} onChange={(event) => setForm({ ...form, cppNamespace: event.target.value })} /></label>
+          <label>订阅者名称<input value={form.subscriberName} onChange={(event) => setForm({ ...form, subscriberName: event.target.value })} /></label>
+          <label>输出目录<input value={form.outputDirectory} onChange={(event) => setForm({ ...form, outputDirectory: event.target.value })} /></label>
+          <label>JOSim 根目录<input value={form.josimRoot} onChange={(event) => setForm({ ...form, josimRoot: event.target.value })} /></label>
+          <label>集成方式<select value={form.integrationMode} onChange={(event) => setForm({ ...form, integrationMode: event.target.value as GatewayProfileFormState["integrationMode"] })}><option value="package">本地 SDK / FindJOSim</option><option value="source">源码 add_subdirectory</option></select></label>
+          <label>Gateway 模式<select value={form.gatewayMode} onChange={(event) => setForm({ ...form, gatewayMode: event.target.value as GatewayProfileFormState["gatewayMode"] })}><option value="communication-only">Communication Only</option><option value="simulation-federate">Simulation Federate（待 IFed）</option></select></label>
+          <label>处理线程<input value={form.workerThreads} onChange={(event) => setForm({ ...form, workerThreads: event.target.value })} inputMode="numeric" /></label>
         </div>
-      </div>
+        <div className="network-form-actions">
+          <button disabled={busy} onClick={() => void saveProfile()}>{selectedProfile ? "保存配置" : "创建配置"}</button>
+          {selectedProfile && <button className="danger" disabled={busy} onClick={() => void deleteProfile()}>删除配置</button>}
+        </div>
+      </section>
 
-      <aside className="flow-canvas-detail" aria-label="数据流详情">
-        {selectedRow ? <>
-          <p className="eyebrow">SELECTED LINK</p>
-          <h3>{selectedRow.link.name}</h3>
-          <dl>
-            <dt>方向</dt><dd>{selectedRow.source?.name ?? selectedRow.link.fromNodeName ?? selectedRow.link.fromNodeId} → {selectedRow.target?.name ?? selectedRow.link.toNodeName ?? selectedRow.link.toNodeId}</dd>
-            <dt>传输</dt><dd>{networkTransportLabel(selectedRow.link.transport)}</dd>
-            <dt>Endpoint</dt><dd>{selectedRow.link.endpoint || "—"}</dd>
-            <dt>延迟预算</dt><dd>{selectedRow.link.latencyBudgetMs === undefined ? "—" : `${selectedRow.link.latencyBudgetMs} ms`}</dd>
-            <dt>估算带宽</dt><dd>{formatBandwidth(selectedRow.link.estimatedBandwidthBps)}</dd>
-            <dt>上限</dt><dd>{selectedRow.link.bandwidthLimitMbps === undefined ? "—" : `${selectedRow.link.bandwidthLimitMbps} Mbps`}</dd>
-            <dt>风险</dt><dd>{flowCanvasRiskLabel(selectedRow)}</dd>
-          </dl>
-          <div className="flow-canvas-actions">
-            <button className="inline-action" onClick={() => onEditLink(selectedRow.link)}>编辑链路</button>
-          </div>
-          <section>
-            <h4>协议载荷</h4>
-            {selectedRow.bindings.length === 0 ? <p className="readonly-note">当前链路还没有协议绑定。</p> : <div className="flow-canvas-binding-list">
-              {selectedRow.bindings.map((binding) => <article key={binding.id}>
-                <button className="link-button" onClick={() => onOpenProtocolType(binding.typeId)}>{binding.protocolName ?? binding.name}</button>
-                <small>{binding.payloadSize === undefined ? "未知大小" : formatBytes(binding.payloadSize)} · {binding.frequencyHz} Hz · 批量 x{binding.batchSize} · 峰值 x{binding.peakMultiplier}</small>
-                <b>{formatBandwidth(binding.estimatedBandwidthBps)} · {protocolBindingCriticalityLabel(binding.criticality)}</b>
-                <button className="inline-action ghost" onClick={() => onEditBinding(binding)}>编辑绑定</button>
-              </article>)}
-            </div>}
-          </section>
-        </> : <p className="readonly-note">请选择一条数据流链路。</p>}
-      </aside>
-    </div>
+      <section className="codegen-card codegen-topic-card">
+        <header><span>2</span><div><h3>批量选择 Topic</h3><small>一个 Topic 固定绑定一种协议结构，可独立选择接收、发布或双向。</small></div></header>
+        {workspace.network.topics.length === 0 ? <p className="include-path-empty">尚未定义 Topic。请先切换到“Topic 契约”创建通信契约。</p> : <div className="codegen-topic-table">
+          <table><thead><tr><th>选择</th><th>Topic / 类型</th><th>方向</th><th>Wire</th><th>检查</th></tr></thead><tbody>
+            {workspace.network.topics.map((topic) => {
+              const selection = selectionByTopic.get(topic.id);
+              return <tr key={topic.id} className={!topic.eligible ? "invalid" : ""}>
+                <td><input type="checkbox" checked={Boolean(selection)} disabled={!topic.eligible} onChange={(event) => updateTopicSelection(topic.id, event.target.checked)} /></td>
+                <td><b>{topic.topicPath}</b><small>{topic.protocolName ?? topic.typeId}</small></td>
+                <td>{selection ? <select value={selection.direction} onChange={(event) => updateTopicDirection(topic.id, event.target.value as GatewayTopicDirection)}><option value="receive">接收</option><option value="publish">发布</option><option value="both">双向</option></select> : "—"}</td>
+                <td>{topic.wireFormat}<small>{topic.queueDepth} / {topic.overflowPolicy}</small></td>
+                <td><span className={topic.eligible ? "status-ok" : "status-error"} title={topic.diagnostics.join("\n")}>{topic.eligible ? "通过" : topic.diagnostics[0] ?? "不可生成"}</span></td>
+              </tr>;
+            })}
+          </tbody></table>
+        </div>}
+        <div className="network-form-actions">
+          <button disabled={busy} onClick={() => setForm({ ...form, topicSelections: workspace.network.topics.filter((topic) => topic.eligible).map((topic) => ({ topicId: topic.id, direction: "receive" })) })}>选择全部可生成项</button>
+          <button disabled={busy} onClick={() => setForm({ ...form, topicSelections: [] })}>清空</button>
+        </div>
+      </section>
 
-    <div className="flow-canvas-legend">
-      <span><i className="normal" /> 正常链路</span>
-      <span><i className="warning" /> 高优先级 / 信息缺失</span>
-      <span><i className="critical" /> 关键链路 / 超限</span>
-      <span><i className="motion" /> 流光方向表示数据流向</span>
+      <section className="codegen-card codegen-preview-card">
+        <header><span>3</span><div><h3>预检查与生成</h3><small>先建立完整内存计划，通过后再原子替换生成目录；用户处理文件始终保留。</small></div></header>
+        <div className="network-form-actions"><button disabled={busy} onClick={() => void previewProject()}>预检查</button><button disabled={busy || form.topicSelections.length === 0} onClick={() => void generateProject()}>生成 CMake 工程</button>{preview?.outputPath && <button onClick={() => void window.protoVault.openFileLocation({ workspaceRoot: workspace.rootPath, filePath: preview.outputPath })}>打开目录</button>}</div>
+        {!preview ? <p className="include-path-empty">保存配置后执行预检查，查看生成文件和阻断诊断。</p> : <>
+          <div className={preview.ready ? "codegen-ready" : "codegen-blocked"}><b>{preview.ready ? "可以生成" : "存在阻断问题"}</b><span>{preview.selectedTopicCount} Topics · 接收 {preview.receiveTopicCount} · 发布 {preview.publishTopicCount}</span><code>{preview.outputPath}</code></div>
+          {preview.diagnostics.length > 0 && <ul className="codegen-diagnostics">{preview.diagnostics.map((diagnostic, index) => <li key={`${diagnostic.message}:${index}`} className={diagnostic.severity}>{diagnostic.message}</li>)}</ul>}
+          <div className="codegen-file-list">{preview.files.map((file) => <div key={file.relativePath}><span className={file.ownership}>{file.ownership === "user" ? "USER" : "GEN"}</span><code>{file.relativePath}</code><small>{file.content.length} chars</small></div>)}</div>
+        </>}
+      </section>
     </div>
   </section>;
 }
 
-function flowCanvasRisk(link: WorkspaceNetworkLinkView, bindings: WorkspaceProtocolBindingView[]): FlowCanvasRisk {
-  if (link.critical || isLinkOverBandwidthLimit(link) || bindings.some((binding) => binding.criticality === "critical")) return "critical";
-  if (bindings.some((binding) => binding.criticality === "high" || binding.payloadSize === undefined || binding.peakMultiplier > 2)) return "warning";
-  return "normal";
+function JOSimCodegenInspector({ workspace, selectedProfileId }: { workspace: WorkspaceView; selectedProfileId: string | null }): React.JSX.Element {
+  const profile = workspace.network.gatewayProfiles.find((item) => item.id === selectedProfileId);
+  const selected = new Set(profile?.topicSelections.map((item) => item.topicId) ?? []);
+  const topics = workspace.network.topics.filter((topic) => selected.has(topic.id));
+  return <>
+    <dl>
+      <dt>Profile</dt><dd>{profile?.name ?? "新建配置"}</dd>
+      <dt>目标节点</dt><dd>{profile?.nodeName ?? "手动集合"}</dd>
+      <dt>Topic</dt><dd>{topics.length}</dd>
+      <dt>可生成</dt><dd>{topics.filter((topic) => topic.eligible).length} / {topics.length}</dd>
+      <dt>输出</dt><dd className="break">{profile?.outputDirectory ?? "尚未保存"}</dd>
+      <dt>JOSim</dt><dd className="break">{profile?.josimRoot ?? "尚未配置"}</dd>
+    </dl>
+    {topics.some((topic) => !topic.eligible) && <section className="inspector-section"><h3>阻断问题</h3>{topics.filter((topic) => !topic.eligible).map((topic) => <p key={topic.id}><b>{topic.topicPath}</b><br />{topic.diagnostics[0]}</p>)}</section>}
+  </>;
 }
 
-function combinedFlowCanvasRisk(rows: FlowCanvasRow[]): FlowCanvasRisk {
-  if (rows.some((row) => row.risk === "critical")) return "critical";
-  if (rows.some((row) => row.risk === "warning")) return "warning";
-  return "normal";
-}
-
-function flowCanvasRiskLabel(row: FlowCanvasRow): string {
-  if (isLinkOverBandwidthLimit(row.link)) return "链路带宽超限";
-  if (row.link.critical) return "关键链路";
-  if (row.bindings.some((binding) => binding.criticality === "critical")) return "关键协议载荷";
-  if (row.bindings.some((binding) => binding.criticality === "high")) return "高优先级协议";
-  if (row.bindings.some((binding) => binding.payloadSize === undefined)) return "存在未知载荷大小";
-  if (row.bindings.some((binding) => binding.peakMultiplier > 2)) return "存在高峰值系数";
-  return "正常";
-}
-
-function flowCanvasStrokeWidth(value: number, maxValue: number): number {
-  const ratio = Math.sqrt(Math.max(0, value) / Math.max(1, maxValue));
-  return Math.round((3 + ratio * 13) * 10) / 10;
-}
-
-function FlowViewPanel({ view, analysis, onGenerateReport, onOpenProtocolType }: {
-  view: WorkspaceFlowView;
-  analysis: FlowViewAnalysis;
-  onGenerateReport: () => void;
-  onOpenProtocolType: (typeId: string) => void;
-}): React.JSX.Element {
-  return <div className="flow-analysis-panel">
-    <div className="flow-analysis-hero">
-      <div>
-        <p className="eyebrow">FLOW VIEW</p>
-        <h3>{view.name}</h3>
-        <p>{view.description || "从网络事实中派生的业务数据流观察视角。"}</p>
-      </div>
-      <div className="network-kpis flow-kpis">
-        <span><b>{analysis.nodes.length}</b><small>节点</small></span>
-        <span><b>{analysis.links.length}</b><small>链路</small></span>
-        <span><b>{analysis.bindings.length}</b><small>协议</small></span>
-        <span><b>{formatBandwidth(analysis.totalBandwidthBps)}</b><small>估算总量</small></span>
-      </div>
-    </div>
-
-    <div className="flow-analysis-actions">
-      <button className="inline-action" onClick={onGenerateReport}>生成视图报告</button>
-    </div>
-
-    {view.filter && <p className="flow-filter-chip">过滤：{view.filter}</p>}
-
-    <div className="flow-risk-grid">
-      <section className="property-card">
-        <h3>最高链路</h3>
-        {analysis.busiestLink ? <p>{analysis.busiestLink.name}<br /><small>{formatBandwidth(analysis.busiestLink.estimatedBandwidthBps)}</small></p> : <p className="ok">暂无匹配链路</p>}
-      </section>
-      <section className="property-card">
-        <h3>最高节点</h3>
-        {analysis.busiestNode ? <p>{analysis.busiestNode.name}<br /><small>出 {formatBandwidth(analysis.busiestNode.outgoingBandwidthBps)} / 入 {formatBandwidth(analysis.busiestNode.incomingBandwidthBps)}</small></p> : <p className="ok">暂无匹配节点</p>}
-      </section>
-      <section className="property-card flow-warnings">
-        <h3>风险提示</h3>
-        {analysis.warnings.length === 0 ? <p className="ok">当前视图未发现关键风险。</p> : <ul>{analysis.warnings.slice(0, 6).map((warning) => <li key={warning}>{warning}</li>)}</ul>}
-      </section>
-    </div>
-
-    <NetworkTable title="视图内协议载荷" emptyText="当前过滤条件没有匹配协议绑定。">
-      {analysis.bindings.map((binding) => <tr key={binding.id}>
-        <td><b>{binding.name}</b><small>{binding.dataName || "未命名业务数据"}</small></td>
-        <td>{binding.linkName ?? binding.linkId}</td>
-        <td><button className="link-button" onClick={() => onOpenProtocolType(binding.typeId)}>{binding.protocolName ?? binding.typeId}</button></td>
-        <td>{binding.payloadSize === undefined ? "未知" : formatBytes(binding.payloadSize)} · {binding.frequencyHz} Hz · 批量 x{binding.batchSize} · 峰值 x{binding.peakMultiplier}</td>
-        <td>{formatBandwidth(binding.estimatedBandwidthBps)}</td>
-      </tr>)}
-    </NetworkTable>
-
-    <NetworkTable title="视图内链路" emptyText="当前过滤条件没有匹配链路。">
-      {analysis.links.map((link) => <tr key={link.id}>
-        <td><b>{link.name}</b><small>{NETWORK_TRANSPORT_OPTIONS.find((option) => option.value === link.transport)?.label ?? link.transport}</small></td>
-        <td>{link.fromNodeName ?? link.fromNodeId} → {link.toNodeName ?? link.toNodeId}</td>
-        <td>{link.endpoint || "—"}</td>
-        <td>{link.bindingCount} 个协议</td>
-        <td>{formatBandwidth(link.estimatedBandwidthBps)}</td>
-      </tr>)}
-    </NetworkTable>
-
-    <div className="flow-node-grid">
-      {analysis.nodes.map((node) => <article key={node.id}>
-        <b>{node.name}</b>
-        <small>{NETWORK_NODE_KIND_OPTIONS.find((option) => option.value === node.kind)?.label ?? node.kind} · {node.subsystem || "未分系统"}</small>
-        <span>出 {formatBandwidth(node.outgoingBandwidthBps)} / 入 {formatBandwidth(node.incomingBandwidthBps)}</span>
-      </article>)}
-    </div>
-  </div>;
-}
-
-function flowViewSourceLabel(source: WorkspaceFlowView["source"]): string {
-  if (source === "derived") return "派生";
-  if (source === "ai") return "AI";
-  return "手动";
-}
-
-function deriveFlowViewAnalysis(workspace: WorkspaceView, view: WorkspaceFlowView): FlowViewAnalysis {
-  const terms = flowFilterTerms(view.filter);
-  const linkById = new Map(workspace.network.links.map((link) => [link.id, link]));
-
-  const matchedBindings = workspace.network.bindings.filter((binding) => {
-    const link = linkById.get(binding.linkId);
-    return terms.length === 0 || flowEntityMatches(terms, { binding, link, workspace });
-  });
-  const matchedLinkIds = new Set(matchedBindings.map((binding) => binding.linkId));
-  const matchedLinks = workspace.network.links.filter((link) => {
-    return terms.length === 0 || matchedLinkIds.has(link.id) || flowEntityMatches(terms, { link, workspace });
-  });
-  for (const link of matchedLinks) matchedLinkIds.add(link.id);
-
-  const bindings = terms.length === 0
-    ? workspace.network.bindings
-    : workspace.network.bindings.filter((binding) => matchedLinkIds.has(binding.linkId) || matchedBindings.some((item) => item.id === binding.id));
-  const links = terms.length === 0 ? workspace.network.links : matchedLinks;
-
-  const matchedNodeIds = new Set<string>();
-  for (const link of links) {
-    matchedNodeIds.add(link.fromNodeId);
-    matchedNodeIds.add(link.toNodeId);
-  }
-  if (terms.length > 0) {
-    for (const node of workspace.network.nodes) {
-      if (flowEntityMatches(terms, { node, workspace })) matchedNodeIds.add(node.id);
-    }
-  }
-
-  const nodes = workspace.network.nodes
-    .filter((node) => terms.length === 0 || matchedNodeIds.has(node.id))
-    .map((node) => ({
-      ...node,
-      outgoingLinkCount: 0,
-      incomingLinkCount: 0,
-      outgoingBandwidthBps: 0,
-      incomingBandwidthBps: 0
-    }));
-  const analysisNodeById = new Map(nodes.map((node) => [node.id, node]));
-  for (const link of links) {
-    const source = analysisNodeById.get(link.fromNodeId);
-    const target = analysisNodeById.get(link.toNodeId);
-    if (source) {
-      source.outgoingLinkCount += 1;
-      source.outgoingBandwidthBps += link.estimatedBandwidthBps;
-    }
-    if (target) {
-      target.incomingLinkCount += 1;
-      target.incomingBandwidthBps += link.estimatedBandwidthBps;
-    }
-  }
-
-  const totalBandwidthBps = links.reduce((sum, link) => sum + link.estimatedBandwidthBps, 0);
-  const busiestLink = [...links].sort((left, right) => right.estimatedBandwidthBps - left.estimatedBandwidthBps)[0];
-  const busiestNode = [...nodes].sort((left, right) => (right.incomingBandwidthBps + right.outgoingBandwidthBps) - (left.incomingBandwidthBps + left.outgoingBandwidthBps))[0];
-  const warnings = flowWarnings(links, bindings, analysisNodeById);
-
-  return { nodes, links, bindings, totalBandwidthBps, busiestLink, busiestNode, warnings };
-}
-
-function flowFilterTerms(filter: string | undefined): string[] {
-  return [...new Set((filter ?? "").toLowerCase().split(/[\s,;，；]+/).map((term) => term.trim()).filter(Boolean))];
-}
-
-function flowEntityMatches(terms: string[], context: {
+function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWorkspaceChange, onSelectProfile, onDirtyChange, onNotice, onRequestConfirm }: {
   workspace: WorkspaceView;
-  node?: WorkspaceNetworkNodeView;
-  link?: WorkspaceNetworkLinkView;
-  binding?: WorkspaceProtocolBindingView;
-}): boolean {
-  const link = context.link ?? (context.binding ? context.workspace.network.links.find((item) => item.id === context.binding?.linkId) : undefined);
-  const fromNode = link ? context.workspace.network.nodes.find((node) => node.id === link.fromNodeId) : undefined;
-  const toNode = link ? context.workspace.network.nodes.find((node) => node.id === link.toNodeId) : undefined;
-  const overLimit = link ? isLinkOverBandwidthLimit(link) : false;
-  const critical = Boolean(link?.critical)
-    || context.binding?.criticality === "high"
-    || context.binding?.criticality === "critical"
-    || overLimit;
-  const highRate = (context.binding?.frequencyHz ?? 0) >= 30 || (context.binding?.estimatedBandwidthBps ?? link?.estimatedBandwidthBps ?? 0) >= 1024 * 64;
-  const blob = [
-    context.node?.name,
-    context.node?.kind,
-    context.node?.role,
-    context.node?.subsystem,
-    context.node?.host,
-    context.node?.process,
-    context.node?.hardwareProfile,
-    context.node?.softwareProfile,
-    context.node?.notes,
-    link?.name,
-    link?.transport,
-    link?.endpoint,
-    link?.notes,
-    fromNode?.name,
-    fromNode?.kind,
-    fromNode?.subsystem,
-    toNode?.name,
-    toNode?.kind,
-    toNode?.subsystem,
-    context.binding?.name,
-    context.binding?.protocolName,
-    context.binding?.dataName,
-    context.binding?.criticality,
-    context.binding?.notes
-  ].filter(Boolean).join(" ").toLowerCase();
+  selectedProfileId: string | null;
+  loading: boolean;
+  onWorkspaceChange(workspace: WorkspaceView): void;
+  onSelectProfile(profileId: string | null): void;
+  onDirtyChange(dirty: boolean): void;
+  onNotice(message: string): void;
+  onRequestConfirm(dialog: ConfirmDialogState): Promise<boolean>;
+}): React.JSX.Element {
+  const selectedProfile = workspace.network.clientLibraryProfiles.find((profile) => profile.id === selectedProfileId) ?? null;
+  const baseline = React.useMemo(() => selectedProfile ? formFromClientLibraryProfile(selectedProfile) : emptyClientLibraryProfileForm(), [selectedProfile, selectedProfileId]);
+  const [form, setForm] = React.useState<ClientLibraryProfileFormState>(baseline);
+  const [pending, setPending] = React.useState(false);
+  const [preview, setPreview] = React.useState<ClientLibraryGenerationPreview | null>(null);
 
-  return terms.some((term) => {
-    if (["critical", "关键", "risk", "风险"].includes(term)) return critical;
-    if (["high", "高频", "大流量", "hot"].includes(term)) return highRate || critical;
-    if (["over", "over-limit", "超限", "瓶颈"].includes(term)) return overLimit;
-    return blob.includes(term);
-  });
+  React.useEffect(() => { setForm(baseline); setPreview(null); }, [baseline, selectedProfileId]);
+  const dirty = JSON.stringify(form) !== JSON.stringify(baseline);
+  React.useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
+
+  const selectionByTopic = React.useMemo(() => new Map(form.topicSelections.map((selection) => [selection.topicId, selection])), [form.topicSelections]);
+  const approvedContracts = workspace.network.topics.filter((topic) => topic.status === "approved" && topic.eligible);
+
+  function updateSelection(topicId: string, selected: boolean): void {
+    setForm((current) => ({ ...current, topicSelections: selected ? [...current.topicSelections.filter((item) => item.topicId !== topicId), { topicId, direction: "receive" }] : current.topicSelections.filter((item) => item.topicId !== topicId) }));
+    setPreview(null);
+  }
+
+  function updateDirection(topicId: string, direction: GatewayTopicDirection): void {
+    setForm((current) => ({ ...current, topicSelections: current.topicSelections.map((selection) => selection.topicId === topicId ? { ...selection, direction } : selection) }));
+    setPreview(null);
+  }
+
+  async function saveProfile(): Promise<WorkspaceClientLibraryProfileView | null> {
+    if (pending || loading) return null;
+    const ioThreads = Number(form.ioThreads);
+    if (!Number.isInteger(ioThreads) || ioThreads <= 0 || ioThreads > 64) { onNotice("I/O 线程数必须是 1 到 64 的整数。"); return null; }
+    setPending(true);
+    try {
+      const payload = { workspaceRoot: workspace.rootPath, ...form, nodeId: form.nodeId || undefined, ioThreads };
+      const result = selectedProfile
+        ? await window.protoVault.updateClientLibraryProfile({ ...payload, profileId: selectedProfile.id })
+        : await window.protoVault.createClientLibraryProfile(payload);
+      onWorkspaceChange(result);
+      const next = selectedProfile
+        ? result.network.clientLibraryProfiles.find((profile) => profile.id === selectedProfile.id) ?? null
+        : result.network.clientLibraryProfiles.find((profile) => !workspace.network.clientLibraryProfiles.some((before) => before.id === profile.id)) ?? null;
+      if (next) onSelectProfile(next.id);
+      onDirtyChange(false);
+      onNotice(`已保存 C Client Library Profile：${form.name}`);
+      return next;
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : String(error));
+      return null;
+    } finally { setPending(false); }
+  }
+
+  const saveProfileEvent = useEventCallback(saveProfile);
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void saveProfileEvent(); } };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saveProfileEvent]);
+
+  async function previewProject(): Promise<void> {
+    const profile = await saveProfile();
+    if (!profile) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.previewClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
+      setPreview(result);
+      onNotice(result.ready ? "C 客户端库预检查通过。" : "预检查发现阻断问题。");
+    } catch (error) { onNotice(error instanceof Error ? error.message : String(error)); } finally { setPending(false); }
+  }
+
+  async function generateProject(): Promise<void> {
+    const profile = await saveProfile();
+    if (!profile) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.generateClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
+      setPreview(result);
+      onNotice(`已生成 ZMQ C 客户端库：${result.writtenFiles.length} 个文件。`);
+    } catch (error) { onNotice(error instanceof Error ? error.message : String(error)); } finally { setPending(false); }
+  }
+
+  async function deleteProfile(): Promise<void> {
+    if (!selectedProfile || !await onRequestConfirm({ title: "删除 C Client Profile", message: `确认删除 ${selectedProfile.name}？`, detail: "只删除生成配置，不删除已经输出的库工程。", confirmLabel: "删除", danger: true })) return;
+    setPending(true);
+    try {
+      const result = await window.protoVault.deleteClientLibraryProfile({ workspaceRoot: workspace.rootPath, profileId: selectedProfile.id });
+      onWorkspaceChange(result);
+      onSelectProfile(result.network.clientLibraryProfiles[0]?.id ?? null);
+      onDirtyChange(false);
+      onNotice(`已删除 C Client Profile：${selectedProfile.name}`);
+    } finally { setPending(false); }
+  }
+
+  const busy = pending || loading;
+  return <section className="josim-codegen-view" aria-label="C 客户端库生成工作台">
+    <div className="codegen-hero">
+      <div><p className="eyebrow">TYPED C CLIENT CODEGEN</p><h2>{selectedProfile ? "编辑 C 客户端库" : "创建 C 客户端库"}</h2><p>从 approved DataContract 生成稳定 C ABI：业务层只写发布结构体、读最新缓存；后台线程负责定时发布、ZMQ 订阅、Wire 校验与缓存时效。</p></div>
+      <div className="network-kpis"><span><b>{form.topicSelections.length}</b><small>DataContracts</small></span><span><b>{form.transport.toUpperCase()}</b><small>传输适配器</small></span><span><b>{form.ioThreads}</b><small>I/O 线程</small></span></div>
+    </div>
+    <div className="codegen-step-grid">
+      <section className="codegen-card codegen-config-card">
+        <header><span>1</span><div><h3>库身份与传输适配器</h3><small>公开 API 与 ZMQ 实现解耦，后续可增加 DDS、共享内存等适配器。</small></div></header>
+        <div className="codegen-form-grid">
+          <label>Profile 名称<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+          <label>CMake 工程<input value={form.projectName} onChange={(event) => setForm({ ...form, projectName: event.target.value })} /></label>
+          <label>库名称<input value={form.libraryName} onChange={(event) => setForm({ ...form, libraryName: event.target.value })} /></label>
+          <label>C API 前缀<input value={form.apiPrefix} onChange={(event) => setForm({ ...form, apiPrefix: event.target.value })} /></label>
+          <label>输出目录<input value={form.outputDirectory} onChange={(event) => setForm({ ...form, outputDirectory: event.target.value })} /></label>
+          <label>底层传输<select value={form.transport} onChange={(event) => setForm({ ...form, transport: event.target.value as "zmq" })}><option value="zmq">ZeroMQ</option></select></label>
+          <label>I/O 线程<input value={form.ioThreads} onChange={(event) => setForm({ ...form, ioThreads: event.target.value })} inputMode="numeric" /></label>
+          <label>发布端点<input value={form.publishEndpoint} onChange={(event) => setForm({ ...form, publishEndpoint: event.target.value })} /></label>
+          <label>发布端模式<select value={form.publishMode} onChange={(event) => setForm({ ...form, publishMode: event.target.value as "bind" | "connect" })}><option value="bind">Bind</option><option value="connect">Connect</option></select></label>
+          <label>订阅端点<input value={form.subscribeEndpoint} onChange={(event) => setForm({ ...form, subscribeEndpoint: event.target.value })} /></label>
+          <label>订阅端模式<select value={form.subscribeMode} onChange={(event) => setForm({ ...form, subscribeMode: event.target.value as "bind" | "connect" })}><option value="connect">Connect</option><option value="bind">Bind</option></select></label>
+        </div>
+        <div className="network-form-actions"><button disabled={busy} onClick={() => void saveProfile()}>{selectedProfile ? "保存配置" : "创建配置"}</button>{selectedProfile && <button className="danger" disabled={busy} onClick={() => void deleteProfile()}>删除配置</button>}</div>
+      </section>
+
+      <section className="codegen-card codegen-topic-card">
+        <header><span>2</span><div><h3>选择 approved DataContract</h3><small>方向决定生成 set、get 或双向 API；周期和缓存 TTL 来自 DataContract。</small></div></header>
+        {workspace.network.topics.length === 0 ? <p className="include-path-empty">尚未定义 DataContract。</p> : <div className="codegen-topic-table"><table><thead><tr><th>选择</th><th>DataContract / Struct</th><th>方向</th><th>周期 / TTL</th><th>状态</th></tr></thead><tbody>{workspace.network.topics.map((topic) => {
+          const selection = selectionByTopic.get(topic.id);
+          const ready = topic.status === "approved" && topic.eligible;
+          return <tr key={topic.id} className={!ready ? "invalid" : ""}><td><input type="checkbox" checked={Boolean(selection)} disabled={!ready} onChange={(event) => updateSelection(topic.id, event.target.checked)} /></td><td><b>{topic.semanticName} v{topic.contractVersion}</b><small>{topic.protocolName ?? topic.typeId} · {topic.topicPath}</small></td><td>{selection ? <select value={selection.direction} onChange={(event) => updateDirection(topic.id, event.target.value as GatewayTopicDirection)}><option value="receive">接收缓存</option><option value="publish">定时发布</option><option value="both">双向</option></select> : "—"}</td><td>{topic.publicationPeriodMs} / {topic.cacheTtlMs} ms</td><td><span className={ready ? "status-ok" : "status-error"}>{topic.status}</span></td></tr>;
+        })}</tbody></table></div>}
+        <div className="network-form-actions"><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: approvedContracts.map((topic) => ({ topicId: topic.id, direction: "receive" })) })}>选择全部 approved</button><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: [] })}>清空</button></div>
+      </section>
+
+      <section className="codegen-card codegen-preview-card">
+        <header><span>3</span><div><h3>预检查与生成</h3><small>生成 C90 风格代码、CMake 工程、ZMQ/Mock 适配器、类型化 set/get 和缓存回归测试。</small></div></header>
+        <div className="network-form-actions"><button disabled={busy} onClick={() => void previewProject()}>预检查</button><button disabled={busy || form.topicSelections.length === 0} onClick={() => void generateProject()}>生成 C 客户端库</button>{preview?.outputPath && <button onClick={() => void window.protoVault.openFileLocation({ workspaceRoot: workspace.rootPath, filePath: preview.outputPath })}>打开目录</button>}</div>
+        {!preview ? <p className="include-path-empty">保存 Profile 后执行预检查。</p> : <><div className={preview.ready ? "codegen-ready" : "codegen-blocked"}><b>{preview.ready ? "可以生成" : "存在阻断问题"}</b><span>接收 {preview.receiveTopicCount} · 发布 {preview.publishTopicCount}</span><code>{preview.outputPath}</code></div>{preview.diagnostics.length > 0 && <ul className="codegen-diagnostics">{preview.diagnostics.map((diagnostic, index) => <li key={`${diagnostic.message}:${index}`} className={diagnostic.severity}>{diagnostic.message}</li>)}</ul>}<div className="codegen-file-list">{preview.files.map((file) => <div key={file.relativePath}><span className={file.ownership}>{file.ownership === "user" ? "USER" : "GEN"}</span><code>{file.relativePath}</code><small>{file.content.length} chars</small></div>)}</div></>}
+      </section>
+    </div>
+  </section>;
 }
 
-function flowWarnings(links: WorkspaceNetworkLinkView[], bindings: WorkspaceProtocolBindingView[], nodeById: Map<string, WorkspaceNetworkNodeView>): string[] {
-  const warnings: string[] = [];
-  const linkById = new Map(links.map((link) => [link.id, link]));
-  for (const link of links) {
-    if (link.critical) warnings.push(`关键链路：${link.name}`);
-    if (isLinkOverBandwidthLimit(link)) warnings.push(`带宽超限：${link.name} 估算 ${formatBandwidth(link.estimatedBandwidthBps)} / 上限 ${link.bandwidthLimitMbps} Mbps`);
-  }
-  for (const binding of bindings) {
-    if (binding.criticality === "critical") warnings.push(`关键协议：${binding.name}`);
-    else if (binding.criticality === "high") warnings.push(`高优先级协议：${binding.name}`);
-    for (const hint of protocolBindingBottleneckHints(binding, linkById.get(binding.linkId))) warnings.push(hint);
-  }
-  for (const node of nodeById.values()) {
-    for (const hint of networkNodeBottleneckHints(node)) warnings.push(hint);
-  }
-  return [...new Set(warnings)];
+function ClientLibraryInspector({ workspace, selectedProfileId }: { workspace: WorkspaceView; selectedProfileId: string | null }): React.JSX.Element {
+  const profile = workspace.network.clientLibraryProfiles.find((item) => item.id === selectedProfileId);
+  const selected = new Set(profile?.topicSelections.map((item) => item.topicId) ?? []);
+  const topics = workspace.network.topics.filter((topic) => selected.has(topic.id));
+  return <dl><dt>Profile</dt><dd>{profile?.name ?? "新建配置"}</dd><dt>目标节点</dt><dd>{profile?.nodeName ?? "手动集合"}</dd><dt>传输</dt><dd>{profile?.transport.toUpperCase() ?? "ZMQ"}</dd><dt>DataContracts</dt><dd>{topics.length}</dd><dt>发布端</dt><dd className="break">{profile?.publishEndpoint ?? "尚未配置"}</dd><dt>订阅端</dt><dd className="break">{profile?.subscribeEndpoint ?? "尚未配置"}</dd><dt>输出</dt><dd className="break">{profile?.outputDirectory ?? "尚未保存"}</dd></dl>;
 }
 
 function networkNodeBottleneckHints(node: WorkspaceNetworkNodeView): string[] {
@@ -5202,14 +5519,6 @@ function protocolBindingBottleneckHints(binding: WorkspaceProtocolBindingView, l
 function isLinkOverBandwidthLimit(link: WorkspaceNetworkLinkView): boolean {
   if (!link.bandwidthLimitMbps || link.bandwidthLimitMbps <= 0) return false;
   return link.estimatedBandwidthBps > link.bandwidthLimitMbps * 125_000;
-}
-
-function NetworkTable({ title, emptyText, children }: { title: string; emptyText: string; children: React.ReactNode }): React.JSX.Element {
-  const rows = React.Children.toArray(children);
-  return <div className="network-table-card">
-    <h3>{title}</h3>
-    {rows.length === 0 ? <p className="scan-empty">{emptyText}</p> : <table className="network-table"><tbody>{children}</tbody></table>}
-  </div>;
 }
 
 function GitInspector({ status, branches, tags, selectedCommit, onOpenCommitDiff }: {
@@ -5263,27 +5572,27 @@ function GitInspector({ status, branches, tags, selectedCommit, onOpenCommitDiff
 }
 
 function NetworkInspector({ workspace }: { workspace: WorkspaceView }): React.JSX.Element {
-  const totalBandwidth = workspace.network.links.reduce((sum, link) => sum + link.estimatedBandwidthBps, 0);
-  const busiestLink = [...workspace.network.links].sort((a, b) => b.estimatedBandwidthBps - a.estimatedBandwidthBps)[0];
-  const busiestNode = [...workspace.network.nodes].sort((a, b) => (b.incomingBandwidthBps + b.outgoingBandwidthBps) - (a.incomingBandwidthBps + a.outgoingBandwidthBps))[0];
+  const topology = workspace.network.projectTopology;
+  const totalBandwidth = topology.flows.reduce((sum, flow) => sum + flow.estimatedBandwidthBps, 0);
+  const busiestFlow = [...topology.flows].sort((a, b) => b.estimatedBandwidthBps - a.estimatedBandwidthBps)[0];
   return <div>
     <dl>
-      <dt>网络节点</dt><dd>{workspace.network.nodes.length}</dd>
-      <dt>通信链路</dt><dd>{workspace.network.links.length}</dd>
-      <dt>协议绑定</dt><dd>{workspace.network.bindings.length}</dd>
+      <dt>项目节点</dt><dd>{topology.participants.length}</dd>
+      <dt>自动流向</dt><dd>{topology.flows.length}</dd>
+      <dt>完整性问题</dt><dd>{topology.issues.length}</dd>
       <dt>估算总量</dt><dd>{formatBandwidth(totalBandwidth)}</dd>
     </dl>
     <section className="property-card">
       <h3>当前建模原则</h3>
-      <p>节点和链路是事实，协议绑定是载荷，业务数据流是派生视图。</p>
+      <p>DataContract 定义数据，项目定义发布和订阅，网络地图只负责自动解释结果。</p>
     </section>
     <section className="property-card">
-      <h3>最高链路</h3>
-      {busiestLink ? <p>{busiestLink.name}<br /><small>{formatBandwidth(busiestLink.estimatedBandwidthBps)}</small></p> : <p className="ok">暂无链路</p>}
+      <h3>最高流量</h3>
+      {busiestFlow ? <p>{busiestFlow.publisherProjectName} → {busiestFlow.subscriberProjectName}<br /><small>{busiestFlow.contractName} · {formatBandwidth(busiestFlow.estimatedBandwidthBps)}</small></p> : <p className="ok">暂无端到端流向</p>}
     </section>
     <section className="property-card">
-      <h3>最高节点</h3>
-      {busiestNode ? <p>{busiestNode.name}<br /><small>出 {formatBandwidth(busiestNode.outgoingBandwidthBps)} / 入 {formatBandwidth(busiestNode.incomingBandwidthBps)}</small></p> : <p className="ok">暂无节点</p>}
+      <h3>拓扑来源</h3>
+      <p>C Client / JOSim Gateway Profiles<br /><small>无需手工维护节点、链路或绑定</small></p>
     </section>
   </div>;
 }
@@ -6842,6 +7151,7 @@ function ContextMenu({
   onCreateEnum,
   onAddField,
   onAddEnumValue,
+  onCreateTopic,
   onEditFile,
   onEditType,
   onEditField,
@@ -6860,6 +7170,7 @@ function ContextMenu({
   onCreateEnum(file: WorkspaceFileView): void;
   onAddField(type: WorkspaceTypeView): void;
   onAddEnumValue(type: WorkspaceTypeView): void;
+  onCreateTopic(type: WorkspaceTypeView): void;
   onEditFile(file: WorkspaceFileView): void;
   onEditType(type: WorkspaceTypeView): void;
   onEditField(type: WorkspaceTypeView, field: WorkspaceFieldView): void;
@@ -6896,6 +7207,7 @@ function ContextMenu({
       { label: "添加字段", action: () => onAddField(type), disabled: type.kind !== "struct" },
       { label: `粘贴字段 (${clipboardCount})`, action: () => onPasteFields(type), disabled: type.kind !== "struct" || clipboardCount === 0 },
       { label: "添加枚举项", action: () => onAddEnumValue(type), disabled: type.kind !== "enum" },
+      { label: "创建 Topic 契约…", action: () => onCreateTopic(type), disabled: type.kind !== "struct" },
       { label: type.kind === "struct" ? "删除 Struct" : "删除 Enum", action: () => onDeleteType(type) }
     );
   }

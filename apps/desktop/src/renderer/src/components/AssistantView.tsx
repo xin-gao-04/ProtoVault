@@ -13,6 +13,7 @@ function workspaceSummary(workspace: WorkspaceView | null): string {
   const enumCount = workspace.types.filter((type) => type.kind === "enum").length;
   const diagnostics = workspace.diagnostics.slice(0, 6).map((diagnostic) => `- ${diagnostic.severity}: ${diagnostic.message}`).join("\n");
   const topBindings = workspace.network.bindings.slice(0, 6).map((binding) => `- ${binding.name}: ${binding.protocolName ?? binding.typeId} @ ${binding.frequencyHz}Hz`).join("\n");
+  const topContracts = workspace.network.topics.slice(0, 8).map((contract) => `- ${contract.semanticName} v${contract.contractVersion}: ${contract.topicPath} → ${contract.protocolName ?? contract.typeId} [${contract.status}]`).join("\n");
   return [
     `工作区：${workspace.name}`,
     `Header：${workspace.files.length}`,
@@ -21,8 +22,11 @@ function workspaceSummary(workspace: WorkspaceView | null): string {
     `网络节点：${workspace.network.nodes.length}`,
     `通信链路：${workspace.network.links.length}`,
     `协议绑定：${workspace.network.bindings.length}`,
+    `DataContract：${workspace.network.topics.length}`,
+    `生成项目：${workspace.network.projectTopology.participants.length}`,
+    `项目数据流：${workspace.network.projectTopology.flows.length}`,
     diagnostics ? `诊断摘要：\n${diagnostics}` : "诊断摘要：无",
-    topBindings ? `协议绑定摘要：\n${topBindings}` : "协议绑定摘要：无"
+    topContracts ? `DataContract 摘要：\n${topContracts}` : topBindings ? `协议绑定摘要：\n${topBindings}` : "DataContract 摘要：无"
   ].join("\n");
 }
 
@@ -47,8 +51,10 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
         if (!cancelled) {
           setRuntimeStatus({
             available: false,
+            provider: "ollama",
             endpoint: "http://127.0.0.1:11434",
             models: [],
+            modelDetails: [],
             message: error instanceof Error ? error.message : String(error)
           });
           setSelectedModel("");
@@ -79,6 +85,8 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
   const selectedModule = PROTOVAULT_ASSISTANT_MODULES.find((module) => module.id === selectedModuleId) ?? PROTOVAULT_ASSISTANT_MODULES[0];
   const modelOptions = runtimeStatus?.models ?? [];
   const modelSelectValue = modelOptions.includes(selectedModel) ? selectedModel : "";
+  const runtimeLabel = runtimeStatus?.provider === "openai-compatible" ? "OpenAI 兼容运行时" : "Ollama";
+  const selectedModelInfo = runtimeStatus?.modelDetails.find((model) => model.name === modelSelectValue);
   return <section className="manual-view assistant-view" aria-label="AI 使用助手">
     <div className="manual-hero assistant-hero">
       <div>
@@ -92,16 +100,17 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
     <div className="assistant-layout">
       <aside className="assistant-modules" aria-label="助手知识模块">
         <div className="assistant-status">
-          <strong>{runtimeStatus?.available ? "Ollama 已连接" : "Ollama 未连接"}</strong>
+          <strong>{runtimeStatus?.available ? `${runtimeLabel} 已连接` : `${runtimeLabel} 未连接`}</strong>
           <label className="assistant-model-select">
-            <span>Ollama 模型</span>
-            <select aria-label="Ollama 模型" value={modelSelectValue} disabled={modelOptions.length === 0 || asking} onChange={(event) => setSelectedModel(event.target.value)}>
+            <span>本地 AI 模型</span>
+            <select aria-label="本地 AI 模型" value={modelSelectValue} disabled={modelOptions.length === 0 || asking} onChange={(event) => setSelectedModel(event.target.value)}>
               {modelOptions.length > 0
                 ? <>{!modelSelectValue && <option value="">请选择模型</option>}{modelOptions.map((model) => <option key={model} value={model}>{model}{model === "qwen2.5:3b" ? " · 轻量推荐" : ""}</option>)}</>
                 : <option value="">未发现模型</option>}
             </select>
           </label>
           <small>{runtimeStatus?.selectedModel ? `默认：${runtimeStatus.selectedModel}` : runtimeStatus?.message ?? "正在检测 127.0.0.1:11434"}</small>
+          {selectedModelInfo && <small>{[selectedModelInfo.parameterSize, selectedModelInfo.quantization, selectedModelInfo.format].filter(Boolean).join(" · ")}</small>}
           <small>端点：{runtimeStatus?.endpoint ?? "http://127.0.0.1:11434"}</small>
         </div>
         {PROTOVAULT_ASSISTANT_MODULES.map((module) => <button key={module.id} className={module.id === selectedModuleId ? "active" : ""} onClick={() => { setSelectedModuleId(module.id); setQuestion(module.summary); }}>
@@ -123,13 +132,13 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
             </select>
             <button className="inline-action" disabled={asking || !question.trim()} onClick={() => void ask()}>{asking ? "思考中…" : "提问"}</button>
           </div>
-          <p className="assistant-hint">提示：如果 Ollama 未启动，助手会返回离线知识库摘要和启动指引；启动后会自动使用可用模型。</p>
+          <p className="assistant-hint">提示：未连接本地运行时时，助手会返回离线知识库摘要；也可以通过环境变量接入 llama.cpp 等 OpenAI 兼容服务。</p>
           <p className="assistant-hint">轻量模型建议使用 qwen2.5:3b；首次加载模型可能较慢，生成回答默认最多等待约 120 秒。</p>
         </article>
 
         {answer && <article className="manual-card assistant-answer" aria-label="AI 回答">
           <h3>{answer.fallback ? "离线知识库回答" : "本地模型回答"}</h3><pre>{answer.answer}</pre>
-          <footer><span>模块：{answer.moduleIds.join(", ")}</span><span>Prompt：{answer.promptSize} 字符</span><span>{answer.elapsedMs} ms</span>{answer.model && <span>模型：{answer.model}</span>}</footer>
+          <footer><span>运行时：{answer.provider}</span><span>模块：{answer.moduleIds.join(", ")}</span><span>Prompt：{answer.promptSize} 字符</span><span>{answer.elapsedMs} ms</span>{answer.model && <span>模型：{answer.model}</span>}{answer.metrics?.outputTokens !== undefined && <span>输出：{answer.metrics.outputTokens} tokens</span>}{answer.metrics?.tokensPerSecond !== undefined && <span>{answer.metrics.tokensPerSecond.toFixed(1)} tok/s</span>}</footer>
         </article>}
 
         <div className="manual-grid assistant-quickref">

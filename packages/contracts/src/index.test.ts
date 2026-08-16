@@ -88,11 +88,15 @@ describe("workspace contract", () => {
         values: []
       }],
       network: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         nodes: [],
         links: [],
         bindings: [],
-        views: []
+        topics: [],
+        gatewayProfiles: [],
+        clientLibraryProfiles: [],
+        views: [],
+        projectTopology: { participants: [], flows: [], issues: [] }
       },
       diagnostics: [],
       scanner: "Clang AST"

@@ -13,6 +13,7 @@ struct SequenceId {
   std::uint32_t counter;
 };
 
+/// @brief 质量等级
 enum class QualityLevel : std::uint8_t {
   Invalid = 0,
   Low = 1,

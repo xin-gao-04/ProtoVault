@@ -55,11 +55,13 @@ ProtoVault turns C++ headers into a structured, inspectable, versioned protocol 
 - Field and type comments synchronized back to header source.
 - ABI layout summary: size, alignment, offset, padding, pack, enum underlying type.
 - Protocol Lint, Markdown documentation, and semantic Diff reports.
-- Obsidian-inspired layout, themes, tree search, tabs, split panes, and app-level modal dialogs.
+- Obsidian-inspired layout, themes, tree search, tabs, split panes, app-level modal dialogs, and viewport-aware automatic layout adaptation.
 - Protocol relationship graph for header/type dependencies.
-- Network map for nodes, links, protocol bindings, FlowView filters, and data-flow reports.
+- Read-only project topology derived automatically from C Client/JOSim Profile publish/subscribe selections, with flow, bandwidth, orphan-contract, and transport-bridge diagnostics.
+- Ontology-backed DataContract workspace for governing semantic identity, SemVer, lifecycle, owner, Struct binding, Topic, time/unit semantics, publication period, cache TTL, and immutable version evolution.
+- C client-library generation with typed `set_*`/`get_*` cache APIs, background periodic publishing, ZeroMQ and mock transport adapters, plus the existing multi-Topic JOSim Gateway generator.
 - Source Control view for Git status, staging, commit, branch/tag context, commit graph, and file-level diffs.
-- Local AI help assistant backed by modular project knowledge and optional Ollama models.
+- Local AI help assistant with bounded project context, Ollama and OpenAI-compatible runtime adapters, model metadata, timeout/fallback handling, and inference metrics.
 - Windows installer and portable package via electron-builder.
 
 ## Supported C++ header scope
@@ -98,7 +100,7 @@ For running the packaged Windows app:
 
 - Windows 10/11
 - No separate Git or LLVM/Clang installation is required. The Windows installer bundles the Git and Clang toolchain used by ProtoVault.
-- Ollama is optional and only needed for the local AI assistant.
+- A local AI runtime is optional. Ollama works by default; llama.cpp, Foundry Local, or another service can be connected through an OpenAI-compatible endpoint.
 
 For development and building the installer:
 
@@ -123,6 +125,12 @@ pnpm dev
 ```
 
 In the app, click **加载示例项目** to load the bundled sample workspace.
+
+The workbench adapts automatically to the available window size. Wide and standard windows retain all three panes; compact windows keep the protocol tree and automatically hide the read-only Inspector; narrow windows prioritize the editor and automatically hide both side panes. The edge arrows can temporarily reopen an automatically hidden pane, while the user's normal collapse and width preferences remain persisted. Short windows reduce toolbar and dock density, and each long pane keeps its own scrollbar instead of expanding the whole application.
+
+DataContract/code-generation workflow: open **Topic 工程** before the network map, or right-click a Struct and choose **创建 Topic 契约…**. The simplified editor guides the contract through draft, review and approval. Projects then select each approved DataContract as publish, receive or both; the network map is generated from those selections and is no longer edited separately. Use **项目生成** for a JOSim Gateway or **C 客户端库** for a transport-neutral C library. See [项目驱动拓扑与 AFSIM 示例设计](doc/项目驱动拓扑与AFSIM示例设计.md) and [本体化 DataContract 与 C 客户端生成设计](doc/本体化DataContract与C客户端生成设计.md).
+
+Local AI defaults to Ollama at `http://127.0.0.1:11434`. To use an OpenAI-compatible local service, set `PROTOVAULT_LOCAL_AI_PROVIDER=openai-compatible` and `PROTOVAULT_LOCAL_AI_ENDPOINT=http://127.0.0.1:8080`; the adapter uses `/v1/models` and `/v1/chat/completions`. See [端侧 AI 集成与离线部署设计](doc/端侧AI集成与离线部署设计.md) for the complete runtime, security, benchmark, and air-gapped deployment design.
 
 ### Build the Windows installer
 

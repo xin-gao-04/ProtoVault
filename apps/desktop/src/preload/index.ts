@@ -4,6 +4,8 @@ import type {
   AddFieldInput,
   AddEnumValueInput,
   ConvertWorkspaceHeadersToUtf8Input,
+  CreateGatewayProfileInput,
+  CreateClientLibraryProfileInput,
   CreateBaselineTagInput,
   CreateEnumInput,
   CreateHeaderInput,
@@ -11,19 +13,29 @@ import type {
   CreateNetworkNodeInput,
   CreateNetworkFlowViewInput,
   CreateProtocolBindingInput,
+  CreateTopicInput,
   CreateStructInput,
   DeleteEnumInput,
   DeleteEnumValueInput,
+  DeleteGatewayProfileInput,
+  DeleteClientLibraryProfileInput,
   DeleteFieldInput,
   DeleteHeaderInput,
   DeleteNetworkLinkInput,
   DeleteNetworkNodeInput,
   DeleteNetworkFlowViewInput,
   DeleteProtocolBindingInput,
+  DeleteTopicInput,
   DeleteStructInput,
   GenerateDocumentInput,
+  GenerateJosimGatewayProjectInput,
+  GenerateClientLibraryProjectInput,
   GenerateNetworkReportInput,
   GeneratedDocumentReport,
+  GeneratedGatewayProjectReport,
+  GeneratedClientLibraryProjectReport,
+  GatewayGenerationPreview,
+  ClientLibraryGenerationPreview,
   GitBranchInfo,
   GitCheckoutBranchInput,
   GitCommitInput,
@@ -46,9 +58,12 @@ import type {
   ProtocolBaselineSummary,
   SemanticDiffReport,
   UpdateNetworkLinkInput,
+  UpdateGatewayProfileInput,
+  UpdateClientLibraryProfileInput,
   UpdateNetworkNodeInput,
   UpdateNetworkFlowViewInput,
   UpdateProtocolBindingInput,
+  UpdateTopicInput,
   UpdateDataFlowInput,
   UpdateEnumValueInput,
   UpdateFieldInput,
@@ -106,6 +121,19 @@ export interface ProtoVaultDesktopApi {
   createProtocolBinding(input: CreateProtocolBindingInput): Promise<WorkspaceView>;
   updateProtocolBinding(input: UpdateProtocolBindingInput): Promise<WorkspaceView>;
   deleteProtocolBinding(input: DeleteProtocolBindingInput): Promise<WorkspaceView>;
+  createTopic(input: CreateTopicInput): Promise<WorkspaceView>;
+  updateTopic(input: UpdateTopicInput): Promise<WorkspaceView>;
+  deleteTopic(input: DeleteTopicInput): Promise<WorkspaceView>;
+  createGatewayProfile(input: CreateGatewayProfileInput): Promise<WorkspaceView>;
+  updateGatewayProfile(input: UpdateGatewayProfileInput): Promise<WorkspaceView>;
+  deleteGatewayProfile(input: DeleteGatewayProfileInput): Promise<WorkspaceView>;
+  previewJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GatewayGenerationPreview>;
+  generateJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GeneratedGatewayProjectReport>;
+  createClientLibraryProfile(input: CreateClientLibraryProfileInput): Promise<WorkspaceView>;
+  updateClientLibraryProfile(input: UpdateClientLibraryProfileInput): Promise<WorkspaceView>;
+  deleteClientLibraryProfile(input: DeleteClientLibraryProfileInput): Promise<WorkspaceView>;
+  previewClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryGenerationPreview>;
+  generateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<GeneratedClientLibraryProjectReport>;
   createNetworkFlowView(input: CreateNetworkFlowViewInput): Promise<WorkspaceView>;
   updateNetworkFlowView(input: UpdateNetworkFlowViewInput): Promise<WorkspaceView>;
   deleteNetworkFlowView(input: DeleteNetworkFlowViewInput): Promise<WorkspaceView>;
@@ -181,6 +209,19 @@ contextBridge.exposeInMainWorld("protoVault", {
   createProtocolBinding: (input) => ipcRenderer.invoke("network:create-binding", input),
   updateProtocolBinding: (input) => ipcRenderer.invoke("network:update-binding", input),
   deleteProtocolBinding: (input) => ipcRenderer.invoke("network:delete-binding", input),
+  createTopic: (input) => ipcRenderer.invoke("network:create-topic", input),
+  updateTopic: (input) => ipcRenderer.invoke("network:update-topic", input),
+  deleteTopic: (input) => ipcRenderer.invoke("network:delete-topic", input),
+  createGatewayProfile: (input) => ipcRenderer.invoke("josim:create-profile", input),
+  updateGatewayProfile: (input) => ipcRenderer.invoke("josim:update-profile", input),
+  deleteGatewayProfile: (input) => ipcRenderer.invoke("josim:delete-profile", input),
+  previewJosimGatewayProject: (input) => ipcRenderer.invoke("josim:preview-project", input),
+  generateJosimGatewayProject: (input) => ipcRenderer.invoke("josim:generate-project", input),
+  createClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:create-profile", input),
+  updateClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:update-profile", input),
+  deleteClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:delete-profile", input),
+  previewClientLibraryProject: (input) => ipcRenderer.invoke("client-library:preview-project", input),
+  generateClientLibraryProject: (input) => ipcRenderer.invoke("client-library:generate-project", input),
   createNetworkFlowView: (input) => ipcRenderer.invoke("network:create-flow-view", input),
   updateNetworkFlowView: (input) => ipcRenderer.invoke("network:update-flow-view", input),
   deleteNetworkFlowView: (input) => ipcRenderer.invoke("network:delete-flow-view", input),

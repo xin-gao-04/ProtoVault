@@ -56,7 +56,7 @@ test("app process hides native chrome, scans sample workspace, runs lint, rescan
     });
     expect(processState.applicationMenuHidden).toBe(true);
     expect(processState.menuBarVisible).toBe(false);
-    expect(processState.minimumSize).toEqual([960, 640]);
+    expect(processState.minimumSize).toEqual([720, 560]);
 
     await page.getByRole("button", { name: "加载示例项目" }).click();
     await expect(page.getByRole("button", { name: "新增数据结构" })).toBeEnabled({ timeout: 20_000 });

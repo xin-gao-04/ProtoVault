@@ -16,6 +16,7 @@ struct CpuStatus {
   float loadAverage;
   float temperatureCelsius;
   std::uint32_t uptimeSeconds;
+  std::uint32_t value;
 };
 
 struct MemoryStatus {

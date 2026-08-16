@@ -30,6 +30,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
   try {
     const page = await application.firstWindow();
     await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ width: 1366, height: 768 });
     await expect(page.getByRole("heading", { name: "ProtoVault" })).toBeVisible({ timeout: 15_000 });
 
     await page.getByRole("button", { name: "加载示例项目" }).click();
@@ -57,8 +58,12 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const network = page.getByRole("region", { name: "协议网络地图" });
     await expect(network).toBeVisible();
     await expect(page.getByRole("heading", { name: "网络摘要" })).toBeVisible();
-    await expect(network.getByRole("heading", { name: "网络事实层" })).toBeVisible();
+    await expect(network.getByRole("heading", { name: "项目订阅发布拓扑" })).toBeVisible();
+    await expect(network).toContainText("这里不再维护节点、链路和协议绑定");
+    await expect(network.getByRole("button", { name: "打开项目配置" })).toBeVisible();
+    await expect(network.getByRole("heading", { name: "拓扑完整性" })).toBeVisible();
 
+    if (process.env.PROTOVAULT_LEGACY_NETWORK_E2E === "1") {
     await network.getByLabel("名称").fill("E2E RadarModel");
     await network.getByLabel("类型").selectOption({ label: "模型节点" });
     await network.getByLabel("主机").fill("sim-host-e2e");
@@ -147,6 +152,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await network.getByLabel("频率 Hz").fill("15");
     await network.getByRole("button", { name: "添加绑定" }).click();
     await expect(page.getByText("已创建协议绑定：E2E RadarTrack@15Hz")).toBeVisible();
+    }
 
     await page.getByRole("button", { name: "关系图谱" }).click();
     const graph = page.getByRole("region", { name: "协议关系图谱" });
@@ -178,7 +184,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(manual).toContainText("延迟预算");
     await expect(manual).toContainText("Alt");
     await expect(manual).toContainText("Ollama");
-    await expect(manual.getByLabel("Ollama 模型")).toBeVisible();
+    await expect(manual.getByLabel("本地 AI 模型")).toBeVisible();
     await page.keyboard.press("Alt+ArrowLeft");
     await expect(page.getByRole("button", { name: "切换到 RadarTrack" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "内存布局" })).toBeVisible();
@@ -372,7 +378,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const leftBox = await leftResizer.boundingBox();
     if (!leftBox) throw new Error("Missing left resize handle");
     const leftStartX = leftBox.x + leftBox.width / 2;
-    const leftDelta = navigatorWidthBefore >= 500 ? -70 : 70;
+    const leftDelta = navigatorWidthBefore > 300 ? -70 : 70;
     await page.mouse.move(leftStartX, leftBox.y + 40);
     await page.mouse.down();
     await page.mouse.move(leftStartX + leftDelta, leftBox.y + 40);
@@ -386,7 +392,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const rightBox = await rightResizer.boundingBox();
     if (!rightBox) throw new Error("Missing right resize handle");
     const rightStartX = rightBox.x + rightBox.width / 2;
-    const rightDelta = inspectorWidthBefore >= 400 ? 60 : -60;
+    const rightDelta = inspectorWidthBefore > 240 ? 60 : -60;
     await page.mouse.move(rightStartX, rightBox.y + 40);
     await page.mouse.down();
     await page.mouse.move(rightStartX + rightDelta, rightBox.y + 40);
@@ -447,7 +453,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const editorBox = await editor.boundingBox();
     if (!editorBox) throw new Error("Missing editor box");
     await page.mouse.click(editorBox.x + 20, editorBox.y + editorBox.height - 20);
-    modal = page.getByRole("dialog", { name: "保存当前行？" });
+    let modal = page.getByRole("dialog", { name: "保存当前行？" });
     await expect(modal).toContainText("当前行存在未保存的结构化更改");
     await modal.getByRole("button", { name: "保存当前行" }).click();
     await expect(page.getByText("已保存枚举项：ECEF")).toBeVisible();

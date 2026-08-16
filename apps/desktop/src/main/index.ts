@@ -10,23 +10,31 @@ import type {
   AddEnumValueInput,
   CreateBaselineTagInput,
   ConvertWorkspaceHeadersToUtf8Input,
+  CreateGatewayProfileInput,
+  CreateClientLibraryProfileInput,
   CreateEnumInput,
   CreateHeaderInput,
   CreateNetworkLinkInput,
   CreateNetworkFlowViewInput,
   CreateNetworkNodeInput,
   CreateProtocolBindingInput,
+  CreateTopicInput,
   CreateStructInput,
   DeleteEnumInput,
   DeleteEnumValueInput,
   DeleteFieldInput,
   DeleteHeaderInput,
+  DeleteGatewayProfileInput,
+  DeleteClientLibraryProfileInput,
   DeleteNetworkLinkInput,
   DeleteNetworkFlowViewInput,
   DeleteNetworkNodeInput,
   DeleteProtocolBindingInput,
+  DeleteTopicInput,
   DeleteStructInput,
   GenerateDocumentInput,
+  GenerateJosimGatewayProjectInput,
+  GenerateClientLibraryProjectInput,
   GenerateNetworkReportInput,
   GitCheckoutBranchInput,
   GitCommitInput,
@@ -42,9 +50,12 @@ import type {
   ReorderFieldsInput,
   ReorderStructsInput,
   UpdateNetworkLinkInput,
+  UpdateGatewayProfileInput,
+  UpdateClientLibraryProfileInput,
   UpdateNetworkFlowViewInput,
   UpdateNetworkNodeInput,
   UpdateProtocolBindingInput,
+  UpdateTopicInput,
   UpdateDataFlowInput,
   UpdateEnumValueInput,
   UpdateFieldInput,
@@ -66,9 +77,12 @@ import {
   createNetworkLink,
   createNetworkFlowView,
   createNetworkNode,
+  createGatewayProfile,
+  createClientLibraryProfile,
   createGitBranch,
   createProtocolBaselineTag,
   createProtocolBinding,
+  createTopic,
   createEnum,
   createHeader,
   createStruct,
@@ -79,11 +93,16 @@ import {
   deleteNetworkLink,
   deleteNetworkFlowView,
   deleteNetworkNode,
+  deleteGatewayProfile,
+  deleteClientLibraryProfile,
   deleteProtocolBinding,
+  deleteTopic,
   deleteStruct,
   diffProtocolBaseline,
   generateNetworkReport,
   generateProtocolDocument,
+  generateJosimGatewayProject,
+  generateClientLibraryProject,
   lintWorkspace,
   pasteFields,
   renameEnum,
@@ -94,7 +113,12 @@ import {
   updateNetworkLink,
   updateNetworkFlowView,
   updateNetworkNode,
+  updateGatewayProfile,
+  updateClientLibraryProfile,
   updateProtocolBinding,
+  updateTopic,
+  previewJosimGatewayProject,
+  previewClientLibraryProject,
   sampleWorkspacePath,
   scanWorkspace,
   updateDataFlow,
@@ -285,8 +309,8 @@ function createWindow(): void {
   const window = new BrowserWindow({
     width: 1360,
     height: 860,
-    minWidth: 960,
-    minHeight: 640,
+    minWidth: 720,
+    minHeight: 560,
     backgroundColor: "#17191f",
     autoHideMenuBar: true,
     webPreferences: {
@@ -379,6 +403,19 @@ app.whenReady().then(() => {
   ipcMain.handle("network:create-binding", (event, input: CreateProtocolBindingInput) => runWorkspaceMutation(event.sender, input, createProtocolBinding));
   ipcMain.handle("network:update-binding", (event, input: UpdateProtocolBindingInput) => runWorkspaceMutation(event.sender, input, updateProtocolBinding));
   ipcMain.handle("network:delete-binding", (event, input: DeleteProtocolBindingInput) => runWorkspaceMutation(event.sender, input, deleteProtocolBinding));
+  ipcMain.handle("network:create-topic", (event, input: CreateTopicInput) => runWorkspaceMutation(event.sender, input, createTopic));
+  ipcMain.handle("network:update-topic", (event, input: UpdateTopicInput) => runWorkspaceMutation(event.sender, input, updateTopic));
+  ipcMain.handle("network:delete-topic", (event, input: DeleteTopicInput) => runWorkspaceMutation(event.sender, input, deleteTopic));
+  ipcMain.handle("josim:create-profile", (event, input: CreateGatewayProfileInput) => runWorkspaceMutation(event.sender, input, createGatewayProfile));
+  ipcMain.handle("josim:update-profile", (event, input: UpdateGatewayProfileInput) => runWorkspaceMutation(event.sender, input, updateGatewayProfile));
+  ipcMain.handle("josim:delete-profile", (event, input: DeleteGatewayProfileInput) => runWorkspaceMutation(event.sender, input, deleteGatewayProfile));
+  ipcMain.handle("josim:preview-project", (_event, input: GenerateJosimGatewayProjectInput) => previewJosimGatewayProject(input));
+  ipcMain.handle("josim:generate-project", (_event, input: GenerateJosimGatewayProjectInput) => generateJosimGatewayProject(input));
+  ipcMain.handle("client-library:create-profile", (event, input: CreateClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, createClientLibraryProfile));
+  ipcMain.handle("client-library:update-profile", (event, input: UpdateClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, updateClientLibraryProfile));
+  ipcMain.handle("client-library:delete-profile", (event, input: DeleteClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, deleteClientLibraryProfile));
+  ipcMain.handle("client-library:preview-project", (_event, input: GenerateClientLibraryProjectInput) => previewClientLibraryProject(input));
+  ipcMain.handle("client-library:generate-project", (_event, input: GenerateClientLibraryProjectInput) => generateClientLibraryProject(input));
   ipcMain.handle("network:create-flow-view", (event, input: CreateNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, createNetworkFlowView));
   ipcMain.handle("network:update-flow-view", (event, input: UpdateNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, updateNetworkFlowView));
   ipcMain.handle("network:delete-flow-view", (event, input: DeleteNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, deleteNetworkFlowView));

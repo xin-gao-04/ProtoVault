@@ -13,6 +13,13 @@ import {
   renderNewHeader,
   renderStructDeclaration
 } from "./header-generator";
+import {
+  createJosimGatewayGenerationPreview,
+  protocolGenerationDiagnostics,
+  protocolSchemaHash,
+  writeJosimGatewayGeneration
+} from "./josim-generator";
+import { createClientLibraryGenerationPreview } from "./c-client-library-generator";
 import { WorkspaceIndex } from "./workspace-index";
 import type {
   AddFieldInput,
@@ -21,23 +28,41 @@ import type {
   ConvertWorkspaceHeadersToUtf8Input,
   CreateEnumInput,
   CreateHeaderInput,
+  CreateGatewayProfileInput,
+  CreateClientLibraryProfileInput,
   CreateNetworkFlowViewInput,
   CreateNetworkLinkInput,
   CreateNetworkNodeInput,
   CreateProtocolBindingInput,
+  CreateTopicInput,
   CreateStructInput,
   DeleteEnumInput,
   DeleteEnumValueInput,
   DeleteHeaderInput,
+  DeleteGatewayProfileInput,
+  DeleteClientLibraryProfileInput,
   DeleteFieldInput,
   DeleteNetworkFlowViewInput,
   DeleteNetworkLinkInput,
   DeleteNetworkNodeInput,
   DeleteProtocolBindingInput,
+  DeleteTopicInput,
   DeleteStructInput,
   GenerateDocumentInput,
+  GenerateJosimGatewayProjectInput,
+  GenerateClientLibraryProjectInput,
   GenerateNetworkReportInput,
   GeneratedDocumentReport,
+  GeneratedGatewayProjectReport,
+  GeneratedClientLibraryProjectReport,
+  GatewayGenerationPreview,
+  ClientLibraryGenerationPreview,
+  GatewayMode,
+  GatewayTopicDirection,
+  ClientTransportKind,
+  TransportEndpointMode,
+  DataContractStatus,
+  DataContractCompatibility,
   GitBranchInfo,
   GitCommitFileChange,
   GitCheckoutBranchInput,
@@ -62,12 +87,19 @@ import type {
   SemanticDiffReport,
   NetworkNodeKind,
   NetworkTransportKind,
+  JOSimIntegrationMode,
   ProtocolBaselineSummary,
   ProtocolBindingCriticality,
+  TopicMatchMode,
+  TopicOverflowPolicy,
+  TopicWireFormat,
+  UpdateGatewayProfileInput,
+  UpdateClientLibraryProfileInput,
   UpdateNetworkLinkInput,
   UpdateNetworkFlowViewInput,
   UpdateNetworkNodeInput,
   UpdateProtocolBindingInput,
+  UpdateTopicInput,
   UpdateDataFlowInput,
   UpdateEnumValueInput,
   UpdateFieldInput,
@@ -89,6 +121,11 @@ import type {
   WorkspaceNetworkNodeView,
   WorkspaceNetworkLinkView,
   WorkspaceProtocolBindingView,
+  WorkspaceTopicView,
+  WorkspaceGatewayProfileView,
+  WorkspaceClientLibraryProfileView,
+  WorkspaceProtocolOntologyView,
+  WorkspaceProjectTopologyView,
   WorkspaceFlowView,
   WorkspaceScanProgress,
   WorkspaceTypeView,
@@ -220,6 +257,16 @@ const NETWORK_NODE_KINDS = new Set<NetworkNodeKind>([
 const NETWORK_TRANSPORT_KINDS = new Set<NetworkTransportKind>(["udp", "tcp", "dds", "shared-memory", "file", "mq", "custom", "manual"]);
 const PROTOCOL_BINDING_CRITICALITIES = new Set<ProtocolBindingCriticality>(["low", "normal", "high", "critical"]);
 const NETWORK_FLOW_VIEW_SOURCES = new Set<WorkspaceFlowView["source"]>(["manual", "derived", "ai"]);
+const TOPIC_MATCH_MODES = new Set<TopicMatchMode>(["exact", "prefix"]);
+const TOPIC_WIRE_FORMATS = new Set<TopicWireFormat>(["raw-struct", "protovault-framed-v1"]);
+const TOPIC_OVERFLOW_POLICIES = new Set<TopicOverflowPolicy>(["latest", "drop-oldest", "drop-newest", "reject"]);
+const DATA_CONTRACT_STATUSES = new Set<DataContractStatus>(["draft", "review", "approved", "deprecated"]);
+const DATA_CONTRACT_COMPATIBILITIES = new Set<DataContractCompatibility>(["exact", "backward", "forward", "full"]);
+const GATEWAY_TOPIC_DIRECTIONS = new Set<GatewayTopicDirection>(["receive", "publish", "both"]);
+const GATEWAY_MODES = new Set<GatewayMode>(["communication-only", "simulation-federate"]);
+const JOSIM_INTEGRATION_MODES = new Set<JOSimIntegrationMode>(["package", "source"]);
+const CLIENT_TRANSPORT_KINDS = new Set<ClientTransportKind>(["zmq"]);
+const TRANSPORT_ENDPOINT_MODES = new Set<TransportEndpointMode>(["bind", "connect"]);
 
 type SizeInfo = { size: number; alignment: number; supported: true } | { supported: false; reason: string };
 
@@ -981,11 +1028,15 @@ function networkPath(root: string): string {
 
 function emptyNetworkMap(updatedAt?: string): WorkspaceNetworkMapView {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes: [],
     links: [],
     bindings: [],
+    topics: [],
+    gatewayProfiles: [],
+    clientLibraryProfiles: [],
     views: [],
+    projectTopology: { participants: [], flows: [], issues: [] },
     updatedAt
   };
 }
@@ -1020,6 +1071,12 @@ function normalizePositiveInteger(value: unknown, fallback: number, label: strin
   return numberValue;
 }
 
+function normalizeNonNegativeInteger(value: unknown, fallback: number, label: string): number {
+  const numberValue = value === undefined || value === null || value === "" ? fallback : typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(numberValue) || numberValue < 0) throw new Error(`${label} 必须是非负整数。`);
+  return numberValue;
+}
+
 function parseNetworkNodeKind(value: unknown): NetworkNodeKind {
   return typeof value === "string" && NETWORK_NODE_KINDS.has(value as NetworkNodeKind)
     ? value as NetworkNodeKind
@@ -1036,6 +1093,42 @@ function parseProtocolBindingCriticality(value: unknown): ProtocolBindingCritica
   return typeof value === "string" && PROTOCOL_BINDING_CRITICALITIES.has(value as ProtocolBindingCriticality)
     ? value as ProtocolBindingCriticality
     : "normal";
+}
+
+function parseTopicMatchMode(value: unknown): TopicMatchMode {
+  return typeof value === "string" && TOPIC_MATCH_MODES.has(value as TopicMatchMode) ? value as TopicMatchMode : "exact";
+}
+
+function parseTopicWireFormat(value: unknown): TopicWireFormat {
+  return typeof value === "string" && TOPIC_WIRE_FORMATS.has(value as TopicWireFormat) ? value as TopicWireFormat : "raw-struct";
+}
+
+function parseTopicOverflowPolicy(value: unknown): TopicOverflowPolicy {
+  return typeof value === "string" && TOPIC_OVERFLOW_POLICIES.has(value as TopicOverflowPolicy) ? value as TopicOverflowPolicy : "drop-oldest";
+}
+
+function parseDataContractStatus(value: unknown): DataContractStatus {
+  return typeof value === "string" && DATA_CONTRACT_STATUSES.has(value as DataContractStatus) ? value as DataContractStatus : "approved";
+}
+
+function parseDataContractCompatibility(value: unknown): DataContractCompatibility {
+  return typeof value === "string" && DATA_CONTRACT_COMPATIBILITIES.has(value as DataContractCompatibility) ? value as DataContractCompatibility : "exact";
+}
+
+function parseGatewayMode(value: unknown): GatewayMode {
+  return typeof value === "string" && GATEWAY_MODES.has(value as GatewayMode) ? value as GatewayMode : "communication-only";
+}
+
+function parseJosimIntegrationMode(value: unknown): JOSimIntegrationMode {
+  return typeof value === "string" && JOSIM_INTEGRATION_MODES.has(value as JOSimIntegrationMode) ? value as JOSimIntegrationMode : "package";
+}
+
+function parseClientTransportKind(value: unknown): ClientTransportKind {
+  return typeof value === "string" && CLIENT_TRANSPORT_KINDS.has(value as ClientTransportKind) ? value as ClientTransportKind : "zmq";
+}
+
+function parseTransportEndpointMode(value: unknown, fallback: TransportEndpointMode): TransportEndpointMode {
+  return typeof value === "string" && TRANSPORT_ENDPOINT_MODES.has(value as TransportEndpointMode) ? value as TransportEndpointMode : fallback;
 }
 
 function createNetworkId(prefix: string): string {
@@ -1097,6 +1190,42 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
       })
     : [];
   const linkIds = new Set(links.map((link) => link.id));
+  const topics = Array.isArray(parsed.topics)
+    ? parsed.topics.flatMap((topic): WorkspaceTopicView[] => {
+        if (!topic || typeof topic !== "object") return [];
+        const candidate = topic as Partial<WorkspaceTopicView>;
+        const id = cleanOptionalText(candidate.id);
+        const name = cleanOptionalText(candidate.name);
+        const topicPath = cleanOptionalText(candidate.topicPath);
+        const typeId = cleanOptionalText(candidate.typeId);
+        if (!id || !name || !topicPath || !typeId) return [];
+        return [{
+          id,
+          name,
+          topicPath,
+          typeId,
+          semanticName: cleanOptionalText(candidate.semanticName) ?? name,
+          contractVersion: cleanOptionalText(candidate.contractVersion) ?? "1.0.0",
+          status: parseDataContractStatus(candidate.status),
+          compatibility: parseDataContractCompatibility(candidate.compatibility),
+          owner: cleanOptionalText(candidate.owner),
+          unitSystem: cleanOptionalText(candidate.unitSystem),
+          coordinateFrame: cleanOptionalText(candidate.coordinateFrame),
+          timeSemantics: cleanOptionalText(candidate.timeSemantics),
+          publicationPeriodMs: normalizePositiveInteger(candidate.publicationPeriodMs ?? 1000, 1000, "定时发布周期"),
+          cacheTtlMs: normalizeNonNegativeInteger(candidate.cacheTtlMs ?? 0, 0, "缓存有效期"),
+          supersedesContractId: cleanOptionalText(candidate.supersedesContractId),
+          matchMode: parseTopicMatchMode(candidate.matchMode),
+          wireFormat: parseTopicWireFormat(candidate.wireFormat),
+          queueDepth: normalizePositiveInteger(candidate.queueDepth ?? 1024, 1024, "Topic 队列深度"),
+          overflowPolicy: parseTopicOverflowPolicy(candidate.overflowPolicy),
+          eligible: false,
+          diagnostics: [],
+          notes: cleanOptionalText(candidate.notes)
+        }];
+      })
+    : [];
+  const topicIds = new Set(topics.map((topic) => topic.id));
   const bindings = Array.isArray(parsed.bindings)
     ? parsed.bindings.flatMap((binding): WorkspaceProtocolBindingView[] => {
         if (!binding || typeof binding !== "object") return [];
@@ -1111,6 +1240,7 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           name,
           linkId,
           typeId,
+          topicId: topicIds.has(cleanOptionalText(candidate.topicId) ?? "") ? cleanOptionalText(candidate.topicId) : undefined,
           dataName: cleanOptionalText(candidate.dataName),
           frequencyHz: normalizeNonNegativeNumber(candidate.frequencyHz, "发送频率") ?? 0,
           batchSize: normalizePositiveInteger(candidate.batchSize ?? 1, 1, "批量大小"),
@@ -1118,6 +1248,88 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           criticality: parseProtocolBindingCriticality(candidate.criticality),
           notes: cleanOptionalText(candidate.notes),
           estimatedBandwidthBps: 0
+        }];
+      })
+    : [];
+  const gatewayProfiles = Array.isArray(parsed.gatewayProfiles)
+    ? parsed.gatewayProfiles.flatMap((profile): WorkspaceGatewayProfileView[] => {
+        if (!profile || typeof profile !== "object") return [];
+        const candidate = profile as Partial<WorkspaceGatewayProfileView>;
+        const id = cleanOptionalText(candidate.id);
+        const name = cleanOptionalText(candidate.name);
+        const projectName = cleanOptionalText(candidate.projectName);
+        const dllName = cleanOptionalText(candidate.dllName);
+        const cppNamespace = cleanOptionalText(candidate.cppNamespace);
+        const outputDirectory = cleanOptionalText(candidate.outputDirectory);
+        const subscriberName = cleanOptionalText(candidate.subscriberName);
+        if (!id || !name || !projectName || !dllName || !cppNamespace || !outputDirectory || !subscriberName) return [];
+        const topicSelections = Array.isArray(candidate.topicSelections)
+          ? candidate.topicSelections.flatMap((selection) => {
+              if (!selection || typeof selection !== "object") return [];
+              const topicId = cleanOptionalText((selection as { topicId?: unknown }).topicId);
+              const direction = cleanOptionalText((selection as { direction?: unknown }).direction) as GatewayTopicDirection | undefined;
+              if (!topicId || !topicIds.has(topicId) || !direction || !GATEWAY_TOPIC_DIRECTIONS.has(direction)) return [];
+              return [{ topicId, direction }];
+            })
+          : [];
+        const nodeId = cleanOptionalText(candidate.nodeId);
+        return [{
+          id,
+          name,
+          nodeId: nodeId && nodeIds.has(nodeId) ? nodeId : undefined,
+          projectName,
+          dllName,
+          cppNamespace,
+          outputDirectory,
+          josimRoot: cleanOptionalText(candidate.josimRoot) ?? "",
+          integrationMode: parseJosimIntegrationMode(candidate.integrationMode),
+          gatewayMode: parseGatewayMode(candidate.gatewayMode),
+          subscriberName,
+          workerThreads: normalizePositiveInteger(candidate.workerThreads ?? 1, 1, "Gateway 工作线程数"),
+          topicSelections,
+          updatedAt: cleanOptionalText(candidate.updatedAt)
+        }];
+      })
+    : [];
+  const clientLibraryProfiles = Array.isArray(parsed.clientLibraryProfiles)
+    ? parsed.clientLibraryProfiles.flatMap((profile): WorkspaceClientLibraryProfileView[] => {
+        if (!profile || typeof profile !== "object") return [];
+        const candidate = profile as Partial<WorkspaceClientLibraryProfileView>;
+        const id = cleanOptionalText(candidate.id);
+        const name = cleanOptionalText(candidate.name);
+        const projectName = cleanOptionalText(candidate.projectName);
+        const libraryName = cleanOptionalText(candidate.libraryName);
+        const apiPrefix = cleanOptionalText(candidate.apiPrefix);
+        const outputDirectory = cleanOptionalText(candidate.outputDirectory);
+        const publishEndpoint = cleanOptionalText(candidate.publishEndpoint);
+        const subscribeEndpoint = cleanOptionalText(candidate.subscribeEndpoint);
+        if (!id || !name || !projectName || !libraryName || !apiPrefix || !outputDirectory || !publishEndpoint || !subscribeEndpoint) return [];
+        const topicSelections = Array.isArray(candidate.topicSelections)
+          ? candidate.topicSelections.flatMap((selection) => {
+              if (!selection || typeof selection !== "object") return [];
+              const topicId = cleanOptionalText((selection as { topicId?: unknown }).topicId);
+              const direction = cleanOptionalText((selection as { direction?: unknown }).direction) as GatewayTopicDirection | undefined;
+              if (!topicId || !topicIds.has(topicId) || !direction || !GATEWAY_TOPIC_DIRECTIONS.has(direction)) return [];
+              return [{ topicId, direction }];
+            })
+          : [];
+        const nodeId = cleanOptionalText(candidate.nodeId);
+        return [{
+          id,
+          name,
+          nodeId: nodeId && nodeIds.has(nodeId) ? nodeId : undefined,
+          projectName,
+          libraryName,
+          apiPrefix,
+          outputDirectory,
+          transport: parseClientTransportKind(candidate.transport),
+          publishEndpoint,
+          publishMode: parseTransportEndpointMode(candidate.publishMode, "bind"),
+          subscribeEndpoint,
+          subscribeMode: parseTransportEndpointMode(candidate.subscribeMode, "connect"),
+          ioThreads: normalizePositiveInteger(candidate.ioThreads ?? 1, 1, "传输 I/O 线程数"),
+          topicSelections,
+          updatedAt: cleanOptionalText(candidate.updatedAt)
         }];
       })
     : [];
@@ -1133,11 +1345,15 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
       })
     : [];
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes,
     links,
     bindings,
+    topics,
+    gatewayProfiles,
+    clientLibraryProfiles,
     views,
+    projectTopology: { participants: [], flows: [], issues: [] },
     updatedAt: cleanOptionalText(parsed.updatedAt)
   };
 }
@@ -1152,7 +1368,7 @@ async function readNetworkMap(root: string): Promise<WorkspaceNetworkMapView> {
 
 function networkMapForStorage(network: WorkspaceNetworkMapView) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes: network.nodes.map((node) => ({
       id: node.id,
       name: node.name,
@@ -1182,12 +1398,68 @@ function networkMapForStorage(network: WorkspaceNetworkMapView) {
       name: binding.name,
       linkId: binding.linkId,
       typeId: binding.typeId,
+      topicId: binding.topicId,
       dataName: binding.dataName,
       frequencyHz: binding.frequencyHz,
       batchSize: binding.batchSize,
       peakMultiplier: binding.peakMultiplier,
       criticality: binding.criticality,
       notes: binding.notes
+    })),
+    topics: network.topics.map((topic) => ({
+      id: topic.id,
+      name: topic.name,
+      topicPath: topic.topicPath,
+      typeId: topic.typeId,
+      semanticName: topic.semanticName,
+      contractVersion: topic.contractVersion,
+      status: topic.status,
+      compatibility: topic.compatibility,
+      owner: topic.owner,
+      unitSystem: topic.unitSystem,
+      coordinateFrame: topic.coordinateFrame,
+      timeSemantics: topic.timeSemantics,
+      publicationPeriodMs: topic.publicationPeriodMs,
+      cacheTtlMs: topic.cacheTtlMs,
+      supersedesContractId: topic.supersedesContractId,
+      matchMode: topic.matchMode,
+      wireFormat: topic.wireFormat,
+      queueDepth: topic.queueDepth,
+      overflowPolicy: topic.overflowPolicy,
+      notes: topic.notes
+    })),
+    gatewayProfiles: network.gatewayProfiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      nodeId: profile.nodeId,
+      projectName: profile.projectName,
+      dllName: profile.dllName,
+      cppNamespace: profile.cppNamespace,
+      outputDirectory: profile.outputDirectory,
+      josimRoot: profile.josimRoot,
+      integrationMode: profile.integrationMode,
+      gatewayMode: profile.gatewayMode,
+      subscriberName: profile.subscriberName,
+      workerThreads: profile.workerThreads,
+      topicSelections: profile.topicSelections,
+      updatedAt: profile.updatedAt
+    })),
+    clientLibraryProfiles: network.clientLibraryProfiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      nodeId: profile.nodeId,
+      projectName: profile.projectName,
+      libraryName: profile.libraryName,
+      apiPrefix: profile.apiPrefix,
+      outputDirectory: profile.outputDirectory,
+      transport: profile.transport,
+      publishEndpoint: profile.publishEndpoint,
+      publishMode: profile.publishMode,
+      subscribeEndpoint: profile.subscribeEndpoint,
+      subscribeMode: profile.subscribeMode,
+      ioThreads: profile.ioThreads,
+      topicSelections: profile.topicSelections,
+      updatedAt: profile.updatedAt
     })),
     views: network.views,
     updatedAt: new Date().toISOString()
@@ -1205,8 +1477,152 @@ function protocolPayloadSize(type: WorkspaceTypeView | undefined): number | unde
   return undefined;
 }
 
+export function buildProtocolOntology(network: WorkspaceNetworkMapView, types: WorkspaceTypeView[]): WorkspaceProtocolOntologyView {
+  const objectById = new Map<string, WorkspaceProtocolOntologyView["objects"][number]>();
+  const relationById = new Map<string, WorkspaceProtocolOntologyView["relations"][number]>();
+  const addObject = (object: WorkspaceProtocolOntologyView["objects"][number]): void => {
+    if (!objectById.has(object.id)) objectById.set(object.id, object);
+  };
+  const addRelation = (kind: WorkspaceProtocolOntologyView["relations"][number]["kind"], fromId: string, toId: string): void => {
+    const id = `${kind}:${fromId}:${toId}`;
+    if (!relationById.has(id)) relationById.set(id, { id, kind, fromId, toId });
+  };
+  for (const type of types) addObject({ id: type.id, kind: "data-structure", name: type.qualifiedName });
+  for (const node of network.nodes) addObject({ id: node.id, kind: "network-node", name: node.name });
+  for (const link of network.links) addObject({ id: link.id, kind: "network-link", name: link.name });
+  for (const topic of network.topics) {
+    addObject({ id: topic.id, kind: "data-contract", name: topic.semanticName, status: topic.status, version: topic.contractVersion });
+    addRelation("binds-type", topic.id, topic.typeId);
+    if (topic.supersedesContractId) addRelation("supersedes", topic.id, topic.supersedesContractId);
+  }
+  for (const binding of network.bindings) if (binding.topicId) addRelation("carried-by", binding.topicId, binding.linkId);
+  if (network.gatewayProfiles.length > 0) addObject({ id: "transport:josim", kind: "transport-adapter", name: "JOSim Gateway" });
+  for (const profile of network.gatewayProfiles) {
+    addObject({ id: profile.id, kind: "gateway-profile", name: profile.name });
+    addRelation("uses-transport", profile.id, "transport:josim");
+    if (profile.nodeId) addRelation("deployed-to", profile.id, profile.nodeId);
+    for (const selection of profile.topicSelections) {
+      if (selection.direction !== "receive") addRelation("publishes", profile.id, selection.topicId);
+      if (selection.direction !== "publish") addRelation("subscribes", profile.id, selection.topicId);
+    }
+  }
+  for (const transport of [...new Set(network.clientLibraryProfiles.map((profile) => profile.transport))]) {
+    addObject({ id: `transport:${transport}`, kind: "transport-adapter", name: transport.toUpperCase() });
+  }
+  for (const profile of network.clientLibraryProfiles) {
+    addObject({ id: profile.id, kind: "client-library-profile", name: profile.name });
+    addRelation("uses-transport", profile.id, `transport:${profile.transport}`);
+    if (profile.nodeId) addRelation("deployed-to", profile.id, profile.nodeId);
+    for (const selection of profile.topicSelections) {
+      if (selection.direction !== "receive") addRelation("publishes", profile.id, selection.topicId);
+      if (selection.direction !== "publish") addRelation("subscribes", profile.id, selection.topicId);
+    }
+  }
+  return { objects: [...objectById.values()], relations: [...relationById.values()] };
+}
+
+export function buildProjectTopology(network: WorkspaceNetworkMapView, types: WorkspaceTypeView[]): WorkspaceProjectTopologyView {
+  const participants: WorkspaceProjectTopologyView["participants"] = [
+    ...network.gatewayProfiles.map((profile) => ({
+      id: `project:${profile.id}`,
+      profileId: profile.id,
+      kind: "josim-gateway" as const,
+      name: profile.name,
+      projectName: profile.projectName,
+      transport: "josim",
+      publishTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "receive").map((selection) => selection.topicId),
+      subscribeTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "publish").map((selection) => selection.topicId)
+    })),
+    ...network.clientLibraryProfiles.map((profile) => ({
+      id: `project:${profile.id}`,
+      profileId: profile.id,
+      kind: "c-client" as const,
+      name: profile.name,
+      projectName: profile.projectName,
+      transport: profile.transport,
+      publishEndpoint: profile.publishEndpoint,
+      subscribeEndpoint: profile.subscribeEndpoint,
+      publishTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "receive").map((selection) => selection.topicId),
+      subscribeTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "publish").map((selection) => selection.topicId)
+    }))
+  ];
+  const typeById = new Map(types.map((type) => [type.id, type]));
+  const publishersByTopic = new Map<string, typeof participants>();
+  const subscribersByTopic = new Map<string, typeof participants>();
+  const flows: WorkspaceProjectTopologyView["flows"] = [];
+  const issues: WorkspaceProjectTopologyView["issues"] = [];
+
+  const addParticipantByTopic = (index: Map<string, typeof participants>, topicId: string, participant: typeof participants[number]): void => {
+    const current = index.get(topicId);
+    if (current) current.push(participant);
+    else index.set(topicId, [participant]);
+  };
+  for (const participant of participants) {
+    for (const topicId of new Set(participant.publishTopicIds)) addParticipantByTopic(publishersByTopic, topicId, participant);
+    for (const topicId of new Set(participant.subscribeTopicIds)) addParticipantByTopic(subscribersByTopic, topicId, participant);
+  }
+
+  if (participants.length === 0) {
+    issues.push({ id: "project-topology:no-project", kind: "no-project", message: "尚未创建项目配置；网络拓扑将在项目选择发布/订阅 DataContract 后自动出现。", projectIds: [] });
+  }
+
+  for (const contract of network.topics) {
+    const publishers = publishersByTopic.get(contract.id) ?? [];
+    const subscribers = subscribersByTopic.get(contract.id) ?? [];
+    if (publishers.length === 0 && subscribers.length > 0) {
+      issues.push({ id: `project-topology:no-publisher:${contract.id}`, kind: "no-publisher", message: `${contract.name} 有订阅项目，但没有发布项目。`, contractId: contract.id, projectIds: subscribers.map((item) => item.id) });
+    }
+    if (subscribers.length === 0 && publishers.length > 0) {
+      issues.push({ id: `project-topology:no-subscriber:${contract.id}`, kind: "no-subscriber", message: `${contract.name} 有发布项目，但没有订阅项目。`, contractId: contract.id, projectIds: publishers.map((item) => item.id) });
+    }
+    const type = typeById.get(contract.typeId);
+    const payloadSize = protocolPayloadSize(type);
+    const estimatedBandwidthBps = payloadSize === undefined ? 0 : payloadSize * 1000 / contract.publicationPeriodMs;
+    for (const publisher of publishers) {
+      for (const subscriber of subscribers) {
+        const requiresBridge = publisher.transport !== subscriber.transport;
+        const id = `project-flow:${publisher.profileId}:${subscriber.profileId}:${contract.id}`;
+        flows.push({
+          id,
+          contractId: contract.id,
+          contractName: contract.name,
+          topicPath: contract.topicPath,
+          typeId: contract.typeId,
+          typeName: type?.qualifiedName,
+          publisherProjectId: publisher.id,
+          publisherProjectName: publisher.name,
+          subscriberProjectId: subscriber.id,
+          subscriberProjectName: subscriber.name,
+          transport: requiresBridge ? `${publisher.transport} → ${subscriber.transport}` : publisher.transport,
+          publicationPeriodMs: contract.publicationPeriodMs,
+          payloadSize,
+          estimatedBandwidthBps,
+          requiresBridge
+        });
+        if (requiresBridge) {
+          issues.push({ id: `project-topology:bridge:${id}`, kind: "transport-bridge", message: `${publisher.name} 与 ${subscriber.name} 对 ${contract.name} 使用不同传输，需要桥接适配器。`, contractId: contract.id, projectIds: [publisher.id, subscriber.id] });
+        }
+      }
+    }
+  }
+
+  return { participants, flows, issues };
+}
+
 function enrichNetworkMap(network: WorkspaceNetworkMapView, types: WorkspaceTypeView[]): WorkspaceNetworkMapView {
   const typeById = new Map(types.map((type) => [type.id, type]));
+  const enrichedTopics = network.topics.map((topic) => {
+    const type = typeById.get(topic.typeId);
+    const diagnostics = protocolGenerationDiagnostics(type);
+    return {
+      ...topic,
+      protocolName: type?.qualifiedName,
+      schemaHash: type ? protocolSchemaHash(type) : undefined,
+      eligible: diagnostics.length === 0,
+      diagnostics
+    };
+  });
+  const topicById = new Map(enrichedTopics.map((topic) => [topic.id, topic]));
   const nodeById = new Map(network.nodes.map((node) => [node.id, node]));
   const enrichedNodes = network.nodes.map((node) => ({
     ...node,
@@ -1233,6 +1649,8 @@ function enrichNetworkMap(network: WorkspaceNetworkMapView, types: WorkspaceType
     return {
       ...binding,
       protocolName: type?.qualifiedName,
+      topicName: binding.topicId ? topicById.get(binding.topicId)?.name : undefined,
+      topicPath: binding.topicId ? topicById.get(binding.topicId)?.topicPath : undefined,
       linkName: enrichedLinkById.get(binding.linkId)?.name,
       payloadSize,
       estimatedBandwidthBps
@@ -1258,11 +1676,25 @@ function enrichNetworkMap(network: WorkspaceNetworkMapView, types: WorkspaceType
     }
   }
 
+  const gatewayProfiles = network.gatewayProfiles.map((profile) => ({
+    ...profile,
+    nodeName: profile.nodeId ? nodeById.get(profile.nodeId)?.name : undefined
+  }));
+  const clientLibraryProfiles = network.clientLibraryProfiles.map((profile) => ({
+    ...profile,
+    nodeName: profile.nodeId ? nodeById.get(profile.nodeId)?.name : undefined
+  }));
+  const ontologySource = { ...network, nodes: enrichedNodes, links: enrichedLinks, bindings: enrichedBindings, topics: enrichedTopics, gatewayProfiles, clientLibraryProfiles };
   return {
     ...network,
     nodes: enrichedNodes,
     links: enrichedLinks,
-    bindings: enrichedBindings
+    bindings: enrichedBindings,
+    topics: enrichedTopics,
+    gatewayProfiles,
+    clientLibraryProfiles,
+    projectTopology: buildProjectTopology(ontologySource, types),
+    ontology: buildProtocolOntology(ontologySource, types)
   };
 }
 
@@ -4580,11 +5012,16 @@ function protocolBindingFromInput(input: CreateProtocolBindingInput | UpdateProt
   if (!PROTOCOL_BINDING_CRITICALITIES.has(criticality)) throw new Error("未知的协议绑定关键等级。");
   if (!network.links.some((link) => link.id === input.linkId)) throw new Error("协议绑定所属链路不存在。");
   if (!workspace.types.some((type) => type.id === input.typeId)) throw new Error("协议绑定引用的协议类型不存在。");
+  const topicId = cleanOptionalText(input.topicId);
+  const topic = topicId ? network.topics.find((item) => item.id === topicId) : undefined;
+  if (topicId && !topic) throw new Error("协议绑定引用的 Topic 不存在。");
+  if (topic && topic.typeId !== input.typeId) throw new Error("Topic 和协议绑定必须引用同一种协议类型。");
   return {
     id,
     name: cleanRequiredText(input.name, "协议绑定名称"),
     linkId: input.linkId,
     typeId: input.typeId,
+    topicId,
     dataName: cleanOptionalText(input.dataName),
     frequencyHz: normalizeNonNegativeNumber(input.frequencyHz ?? 0, "发送频率") ?? 0,
     batchSize: normalizePositiveInteger(input.batchSize ?? 1, 1, "批量大小"),
@@ -4592,6 +5029,175 @@ function protocolBindingFromInput(input: CreateProtocolBindingInput | UpdateProt
     criticality,
     notes: cleanOptionalText(input.notes),
     estimatedBandwidthBps: 0
+  };
+}
+
+function topicFromInput(input: CreateTopicInput | UpdateTopicInput, id: string, network: WorkspaceNetworkMapView, workspace: WorkspaceView): WorkspaceTopicView {
+  const name = cleanRequiredText(input.name, "DataContract 名称");
+  const topicPath = cleanRequiredText(input.topicPath, "Topic 路径");
+  if (/\s/.test(topicPath)) throw new Error("Topic 路径不能包含空白字符。");
+  if (network.topics.some((topic) => topic.id !== id && topic.topicPath === topicPath)) throw new Error(`Topic 路径已存在：${topicPath}`);
+  const type = workspace.types.find((item) => item.id === input.typeId);
+  if (!type) throw new Error("Topic 引用的协议类型不存在。");
+  const matchMode = input.matchMode ?? "exact";
+  const wireFormat = input.wireFormat ?? "protovault-framed-v1";
+  const overflowPolicy = input.overflowPolicy ?? "latest";
+  const status = input.status ?? "draft";
+  const compatibility = input.compatibility ?? "exact";
+  const semanticName = cleanRequiredText(input.semanticName ?? name, "DataContract 语义名称");
+  const contractVersion = cleanRequiredText(input.contractVersion ?? "0.1.0", "DataContract 版本");
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(contractVersion)) throw new Error("DataContract 版本必须使用 SemVer，例如 1.2.0 或 2.0.0-rc.1。");
+  if (!DATA_CONTRACT_STATUSES.has(status)) throw new Error("未知的 DataContract 状态。");
+  if (!DATA_CONTRACT_COMPATIBILITIES.has(compatibility)) throw new Error("未知的 DataContract 兼容策略。");
+  if (!TOPIC_MATCH_MODES.has(matchMode)) throw new Error("未知的 Topic 匹配方式。");
+  if (!TOPIC_WIRE_FORMATS.has(wireFormat)) throw new Error("未知的 Topic Wire Format。");
+  if (!TOPIC_OVERFLOW_POLICIES.has(overflowPolicy)) throw new Error("未知的 Topic 队列溢出策略。");
+  const queueDepth = normalizePositiveInteger(input.queueDepth ?? 1, 1, "Topic 队列深度");
+  if (queueDepth > 1_000_000) throw new Error("Topic 队列深度不能超过 1000000。");
+  const diagnostics = protocolGenerationDiagnostics(type);
+  const publicationPeriodMs = normalizePositiveInteger(input.publicationPeriodMs ?? 1000, 1000, "定时发布周期");
+  const cacheTtlMs = normalizeNonNegativeInteger(input.cacheTtlMs ?? 0, 0, "缓存有效期");
+  const owner = cleanOptionalText(input.owner);
+  if ((status === "review" || status === "approved") && !owner) throw new Error("进入 review/approved 前必须填写 DataContract Owner。");
+  if (status === "approved" && diagnostics.length > 0) throw new Error(`DataContract 无法批准：${diagnostics.join("；")}`);
+  const supersedesContractId = cleanOptionalText(input.supersedesContractId);
+  if (supersedesContractId && supersedesContractId === id) throw new Error("DataContract 不能 supersede 自身。");
+  if (supersedesContractId && !network.topics.some((topic) => topic.id === supersedesContractId)) throw new Error("supersedes 引用的 DataContract 不存在。");
+  return {
+    id,
+    name,
+    topicPath,
+    typeId: type.id,
+    semanticName,
+    contractVersion,
+    status,
+    compatibility,
+    owner,
+    unitSystem: cleanOptionalText(input.unitSystem),
+    coordinateFrame: cleanOptionalText(input.coordinateFrame),
+    timeSemantics: cleanOptionalText(input.timeSemantics),
+    publicationPeriodMs,
+    cacheTtlMs,
+    supersedesContractId,
+    protocolName: type.qualifiedName,
+    matchMode,
+    wireFormat,
+    queueDepth,
+    overflowPolicy,
+    schemaHash: protocolSchemaHash(type),
+    eligible: diagnostics.length === 0,
+    diagnostics,
+    notes: cleanOptionalText(input.notes)
+  };
+}
+
+function assertDataContractEditAllowed(current: WorkspaceTopicView, next: WorkspaceTopicView): void {
+  const transitions: Record<DataContractStatus, DataContractStatus[]> = {
+    draft: ["draft", "review"],
+    review: ["draft", "review", "approved"],
+    approved: ["approved", "deprecated"],
+    deprecated: ["deprecated"]
+  };
+  if (!transitions[current.status].includes(next.status)) throw new Error(`DataContract 状态不能从 ${current.status} 直接变为 ${next.status}。`);
+  if (current.status === "draft" || next.status === "draft") return;
+  const editableMetadata = new Set(["status", "notes", "eligible", "diagnostics", "protocolName", "schemaHash"]);
+  const changed = Object.keys(current).filter((key) => !editableMetadata.has(key) && JSON.stringify(current[key as keyof WorkspaceTopicView]) !== JSON.stringify(next[key as keyof WorkspaceTopicView]));
+  if (changed.length > 0) {
+    throw new Error(`DataContract 进入 review 后内容冻结（变更字段：${changed.join(", ")}）。请回退到 draft；approved/deprecated 契约需要创建新版本并设置 supersedes。`);
+  }
+}
+
+function gatewayProfileFromInput(
+  input: CreateGatewayProfileInput | UpdateGatewayProfileInput,
+  id: string,
+  network: WorkspaceNetworkMapView
+): WorkspaceGatewayProfileView {
+  const projectName = cleanRequiredText(input.projectName, "Gateway 工程名称");
+  const dllName = cleanRequiredText(input.dllName, "处理 DLL 名称");
+  const cppNamespace = cleanRequiredText(input.cppNamespace, "C++ namespace");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(projectName)) throw new Error("Gateway 工程名称必须是合法的 CMake 标识符。");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(dllName)) throw new Error("处理 DLL 名称必须是合法的 CMake 标识符。");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$/.test(cppNamespace)) throw new Error("C++ namespace 必须由合法标识符和 :: 组成。");
+  const nodeId = cleanOptionalText(input.nodeId);
+  if (nodeId && !network.nodes.some((node) => node.id === nodeId)) throw new Error("Gateway Profile 引用的节点不存在。");
+  const integrationMode = input.integrationMode ?? "package";
+  const gatewayMode = input.gatewayMode ?? "communication-only";
+  if (!JOSIM_INTEGRATION_MODES.has(integrationMode)) throw new Error("未知的 JOSim 集成方式。");
+  if (!GATEWAY_MODES.has(gatewayMode)) throw new Error("未知的 Gateway 运行模式。");
+  const seen = new Set<string>();
+  const topicSelections = input.topicSelections.map((selection) => {
+    if (!network.topics.some((topic) => topic.id === selection.topicId)) throw new Error("Gateway Profile 引用了不存在的 Topic。");
+    if (!GATEWAY_TOPIC_DIRECTIONS.has(selection.direction)) throw new Error("未知的 Topic 方向。");
+    if (seen.has(selection.topicId)) throw new Error("同一个 Topic 不能在一个 Profile 中重复选择。");
+    seen.add(selection.topicId);
+    return { topicId: selection.topicId, direction: selection.direction };
+  });
+  const workerThreads = normalizePositiveInteger(input.workerThreads ?? 1, 1, "Gateway 工作线程数");
+  if (workerThreads > 64) throw new Error("Gateway 工作线程数不能超过 64。");
+  return {
+    id,
+    name: cleanRequiredText(input.name, "Gateway Profile 名称"),
+    nodeId,
+    projectName,
+    dllName,
+    cppNamespace,
+    outputDirectory: cleanRequiredText(input.outputDirectory, "输出目录").replaceAll("\\", "/"),
+    josimRoot: cleanRequiredText(input.josimRoot, "JOSim 根目录"),
+    integrationMode,
+    gatewayMode,
+    subscriberName: cleanRequiredText(input.subscriberName, "订阅者名称"),
+    workerThreads,
+    topicSelections,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function clientLibraryProfileFromInput(
+  input: CreateClientLibraryProfileInput | UpdateClientLibraryProfileInput,
+  id: string,
+  network: WorkspaceNetworkMapView
+): WorkspaceClientLibraryProfileView {
+  const projectName = cleanRequiredText(input.projectName, "C 客户端工程名称");
+  const libraryName = cleanRequiredText(input.libraryName, "C 客户端库名称");
+  const apiPrefix = cleanRequiredText(input.apiPrefix, "C API 前缀");
+  for (const [label, value] of [["工程名称", projectName], ["库名称", libraryName], ["API 前缀", apiPrefix]] as const) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw new Error(`${label}必须是合法的 C 标识符。`);
+  }
+  const nodeId = cleanOptionalText(input.nodeId);
+  if (nodeId && !network.nodes.some((node) => node.id === nodeId)) throw new Error("Client Library Profile 引用的节点不存在。");
+  const transport = input.transport ?? "zmq";
+  if (!CLIENT_TRANSPORT_KINDS.has(transport)) throw new Error("未知的客户端传输适配器。");
+  const publishMode = input.publishMode ?? "bind";
+  const subscribeMode = input.subscribeMode ?? "connect";
+  if (!TRANSPORT_ENDPOINT_MODES.has(publishMode) || !TRANSPORT_ENDPOINT_MODES.has(subscribeMode)) throw new Error("未知的传输端点模式。");
+  const seen = new Set<string>();
+  const topicSelections = input.topicSelections.map((selection) => {
+    const contract = network.topics.find((topic) => topic.id === selection.topicId);
+    if (!contract) throw new Error("Client Library Profile 引用了不存在的 DataContract。");
+    if (contract.status !== "approved") throw new Error(`DataContract ${contract.name} 尚未 approved，不能进入生成 Profile。`);
+    if (!GATEWAY_TOPIC_DIRECTIONS.has(selection.direction)) throw new Error("未知的 DataContract 方向。");
+    if (seen.has(selection.topicId)) throw new Error("同一个 DataContract 不能在一个 Profile 中重复选择。");
+    seen.add(selection.topicId);
+    return { topicId: selection.topicId, direction: selection.direction };
+  });
+  const ioThreads = normalizePositiveInteger(input.ioThreads ?? 1, 1, "传输 I/O 线程数");
+  if (ioThreads > 64) throw new Error("传输 I/O 线程数不能超过 64。");
+  return {
+    id,
+    name: cleanRequiredText(input.name, "Client Library Profile 名称"),
+    nodeId,
+    projectName,
+    libraryName,
+    apiPrefix,
+    outputDirectory: cleanRequiredText(input.outputDirectory, "输出目录").replaceAll("\\", "/"),
+    transport,
+    publishEndpoint: cleanRequiredText(input.publishEndpoint, "发布端点"),
+    publishMode,
+    subscribeEndpoint: cleanRequiredText(input.subscribeEndpoint, "订阅端点"),
+    subscribeMode,
+    ioThreads,
+    topicSelections,
+    updatedAt: new Date().toISOString()
   };
 }
 
@@ -4631,6 +5237,8 @@ export async function deleteNetworkNode(input: DeleteNetworkNodeInput): Promise<
   if (!network.nodes.some((node) => node.id === input.nodeId)) throw new Error("未找到要删除的网络节点。");
   const removedLinkIds = new Set(network.links.filter((link) => link.fromNodeId === input.nodeId || link.toNodeId === input.nodeId).map((link) => link.id));
   network.nodes = network.nodes.filter((node) => node.id !== input.nodeId);
+  network.gatewayProfiles = network.gatewayProfiles.map((profile) => profile.nodeId === input.nodeId ? { ...profile, nodeId: undefined } : profile);
+  network.clientLibraryProfiles = network.clientLibraryProfiles.map((profile) => profile.nodeId === input.nodeId ? { ...profile, nodeId: undefined } : profile);
   network.links = network.links.filter((link) => !removedLinkIds.has(link.id));
   network.bindings = network.bindings.filter((binding) => !removedLinkIds.has(binding.linkId));
   await writeNetworkMap(root, network);
@@ -4692,6 +5300,127 @@ export async function deleteProtocolBinding(input: DeleteProtocolBindingInput): 
   network.bindings = network.bindings.filter((binding) => binding.id !== input.bindingId);
   await writeNetworkMap(root, network);
   return scanWorkspace(root);
+}
+
+export async function createTopic(input: CreateTopicInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const network = await readNetworkMap(root);
+  network.topics.push(topicFromInput(input, createNetworkId("topic"), network, workspace));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function updateTopic(input: UpdateTopicInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const network = await readNetworkMap(root);
+  const index = network.topics.findIndex((topic) => topic.id === input.topicId);
+  if (index < 0) throw new Error("未找到要更新的 Topic。");
+  const next = topicFromInput(input, input.topicId, network, workspace);
+  assertDataContractEditAllowed(network.topics[index], next);
+  network.topics[index] = next;
+  for (const binding of network.bindings) {
+    if (binding.topicId === input.topicId && binding.typeId !== input.typeId) binding.topicId = undefined;
+  }
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function deleteTopic(input: DeleteTopicInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  if (!network.topics.some((topic) => topic.id === input.topicId)) throw new Error("未找到要删除的 Topic。");
+  network.topics = network.topics.filter((topic) => topic.id !== input.topicId);
+  network.bindings = network.bindings.map((binding) => binding.topicId === input.topicId ? { ...binding, topicId: undefined } : binding);
+  network.gatewayProfiles = network.gatewayProfiles.map((profile) => ({
+    ...profile,
+    topicSelections: profile.topicSelections.filter((selection) => selection.topicId !== input.topicId)
+  }));
+  network.clientLibraryProfiles = network.clientLibraryProfiles.map((profile) => ({
+    ...profile,
+    topicSelections: profile.topicSelections.filter((selection) => selection.topicId !== input.topicId)
+  }));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function createGatewayProfile(input: CreateGatewayProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  network.gatewayProfiles.push(gatewayProfileFromInput(input, createNetworkId("gateway-profile"), network));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function updateGatewayProfile(input: UpdateGatewayProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  const index = network.gatewayProfiles.findIndex((profile) => profile.id === input.profileId);
+  if (index < 0) throw new Error("未找到要更新的 Gateway Profile。");
+  network.gatewayProfiles[index] = gatewayProfileFromInput(input, input.profileId, network);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function deleteGatewayProfile(input: DeleteGatewayProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  if (!network.gatewayProfiles.some((profile) => profile.id === input.profileId)) throw new Error("未找到要删除的 Gateway Profile。");
+  network.gatewayProfiles = network.gatewayProfiles.filter((profile) => profile.id !== input.profileId);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function createClientLibraryProfile(input: CreateClientLibraryProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  network.clientLibraryProfiles.push(clientLibraryProfileFromInput(input, createNetworkId("client-library-profile"), network));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function updateClientLibraryProfile(input: UpdateClientLibraryProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  const index = network.clientLibraryProfiles.findIndex((profile) => profile.id === input.profileId);
+  if (index < 0) throw new Error("未找到要更新的 Client Library Profile。");
+  network.clientLibraryProfiles[index] = clientLibraryProfileFromInput(input, input.profileId, network);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function deleteClientLibraryProfile(input: DeleteClientLibraryProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  if (!network.clientLibraryProfiles.some((profile) => profile.id === input.profileId)) throw new Error("未找到要删除的 Client Library Profile。");
+  network.clientLibraryProfiles = network.clientLibraryProfiles.filter((profile) => profile.id !== input.profileId);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function previewClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryGenerationPreview> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const profile = workspace.network.clientLibraryProfiles.find((item) => item.id === input.profileId);
+  if (!profile) throw new Error("未找到要生成的 Client Library Profile。");
+  return createClientLibraryGenerationPreview(workspace, profile);
+}
+
+export async function generateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<GeneratedClientLibraryProjectReport> {
+  return writeJosimGatewayGeneration(await previewClientLibraryProject(input));
+}
+
+export async function previewJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GatewayGenerationPreview> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const profile = workspace.network.gatewayProfiles.find((item) => item.id === input.profileId);
+  if (!profile) throw new Error("未找到要生成的 Gateway Profile。");
+  return createJosimGatewayGenerationPreview(workspace, profile);
+}
+
+export async function generateJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GeneratedGatewayProjectReport> {
+  return writeJosimGatewayGeneration(await previewJosimGatewayProject(input));
 }
 
 export async function createNetworkFlowView(input: CreateNetworkFlowViewInput): Promise<WorkspaceView> {
