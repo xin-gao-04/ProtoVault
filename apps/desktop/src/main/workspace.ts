@@ -3634,12 +3634,18 @@ async function resolveGitRepositoryContext(workspaceRoot: string): Promise<GitRe
   if (cached) return cached;
 
   const pending = (async (): Promise<GitRepositoryContext | null> => {
-    const repositoryRoot = await git(root, ["rev-parse", "--show-toplevel"], { allowFailure: true });
+    const [repositoryRoot, workspacePrefix] = await Promise.all([
+      git(root, ["rev-parse", "--show-toplevel"], { allowFailure: true }),
+      git(root, ["rev-parse", "--show-prefix"], { allowFailure: true })
+    ]);
     if (!repositoryRoot) return null;
     const resolvedRepositoryRoot = resolve(repositoryRoot);
+    const gitRelativePath = workspacePrefix === null
+      ? await gitWorkspacePathspec(root, resolvedRepositoryRoot)
+      : normalizeGitPath(workspacePrefix).replace(/\/+$/, "") || ".";
     return {
       repositoryRoot: resolvedRepositoryRoot,
-      workspaceRelativePath: await gitWorkspacePathspec(root, resolvedRepositoryRoot)
+      workspaceRelativePath: gitRelativePath
     };
   })();
   gitRepositoryContextCache.set(cacheKey, pending);

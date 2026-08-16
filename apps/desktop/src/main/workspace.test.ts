@@ -1450,7 +1450,10 @@ enum class PacketKind {
       await writeFile(resolve(root, "outside.txt"), "outside workspace\n", "utf8");
 
       await runGit(root, ["add", "--", "outside.txt"]);
-      await stageGitWorkspace({ workspaceRoot });
+      const staged = await stageGitWorkspace({ workspaceRoot });
+      expect(staged.status.repositoryRoot).toBe(resolve(root));
+      expect(staged.status.workspaceRelativePath).toBe("protocols");
+      expect(staged.status.entries.map((entry) => entry.path)).toEqual(["protocols/headers/protocol.hpp"]);
 
       await expect(commitGitWorkspace({ workspaceRoot, message: "scoped commit" })).rejects.toThrow("当前工作区之外的暂存改动");
 
