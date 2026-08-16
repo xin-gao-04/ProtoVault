@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter @protovault/contracts build && pnpm --filter @protovault/desktop dev",
     "build": "pnpm -r build",
-    "test": "pnpm -r test",
+    "test": "pnpm --filter @protovault/contracts build && pnpm -r test",
     "test:e2e": "pnpm --filter @protovault/desktop build && pnpm --filter @protovault/desktop test:e2e",
     "typecheck": "pnpm -r typecheck",
     "release:check": "pnpm typecheck && pnpm test && pnpm build && pnpm test:e2e && pnpm core:configure && pnpm core:build && pnpm core:test",
