@@ -16,6 +16,24 @@ afterEach(() => {
 });
 
 describe.sequential("local assistant runtime adapters", () => {
+  it("returns bounded diagnostics even when the runtime request ignores abort", async () => {
+    process.env.PROTOVAULT_LOCAL_AI_STATUS_TIMEOUT_MS = "25";
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    vi.resetModules();
+    const { getAssistantRuntimeStatus } = await import("./assistant");
+    const started = Date.now();
+
+    const status = await getAssistantRuntimeStatus();
+
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(status.available).toBe(false);
+    expect(status.mode).toBe("explain-only");
+    expect(status.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "service", status: "fail" }),
+      expect.objectContaining({ id: "model", status: "unknown" })
+    ]));
+  });
+
   it("normalizes Ollama model metadata and inference metrics", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({

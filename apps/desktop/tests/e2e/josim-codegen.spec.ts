@@ -43,11 +43,15 @@ test("loads real JOSim Topic contracts and generates a Gateway project from the 
     await page.getByRole("button", { name: "josim::MQMSG_RealTimeRun", exact: true }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "创建 Topic 契约…" }).click();
     const topicStudio = page.getByRole("region", { name: "Topic 契约工作台" });
+    await expect(topicStudio.getByRole("heading", { name: "编辑 Topic 契约" })).toBeVisible();
+    await expect(page.getByText(/该数据结构已经绑定.*已打开现有契约/)).toBeVisible();
+    await page.getByRole("button", { name: "新建 DataContract" }).click();
     await expect(topicStudio.getByRole("heading", { name: "创建 Topic 契约" })).toBeVisible();
-    await expect(topicStudio.getByLabel("Topic 名称")).toHaveValue("MQMSG_RealTimeRun");
-    await expect(topicStudio.getByLabel("Topic 路径")).toHaveValue("josim.mqmsg-real-time-run");
-    await expect(topicStudio.getByLabel("Topic 数据结构", { exact: true })).toContainText("josim::MQMSG_RealTimeRun");
-    await expect(page.getByText("已从数据结构创建 Topic 契约草稿，请确认路径和传输配置。")).toBeVisible();
+    const typeSelect = topicStudio.getByLabel("Topic 数据结构", { exact: true });
+    const realTimeRunTypeId = await typeSelect.locator("option", { hasText: "josim::MQMSG_RealTimeRun" }).getAttribute("value");
+    expect(realTimeRunTypeId).toBeTruthy();
+    await typeSelect.selectOption(realTimeRunTypeId!);
+    await expect(typeSelect).toContainText("josim::MQMSG_RealTimeRun");
 
     await expect(page.getByRole("button", { name: /新 Topic 契约.*未保存草稿/ })).toBeVisible();
     await topicStudio.getByLabel("Topic 名称").fill("Recoverable Topic");
@@ -95,12 +99,13 @@ test("loads real JOSim Topic contracts and generates a Gateway project from the 
     await page.getByRole("button", { name: "网络地图" }).click();
     const topology = page.getByRole("region", { name: "协议网络地图" });
     await expect(topology.getByRole("heading", { name: "项目订阅发布拓扑" })).toBeVisible();
-    await expect(topology.getByText("AFSIM Scenario and C2 Controller", { exact: true }).first()).toBeVisible();
-    await expect(topology.getByText("AFSIM Air Entity and Sensor Model", { exact: true }).first()).toBeVisible();
-    await expect(topology.getByText("AFSIM Ground Target Model", { exact: true }).first()).toBeVisible();
-    await expect(topology.getByText("AFSIM Multi Domain Track Processor", { exact: true }).first()).toBeVisible();
-    await expect(topology.getByText("AFSIM Weapon and Engagement Model", { exact: true }).first()).toBeVisible();
-    await expect(topology.getByText("AFSIM Damage Assessment Model", { exact: true }).first()).toBeVisible();
+    const participants = topology.locator(".project-participant-list");
+    await expect(participants.locator("article", { hasText: "AFSIM Scenario and C2 Controller" })).toBeVisible();
+    await expect(participants.locator("article", { hasText: "AFSIM Air Entity and Sensor Model" })).toBeVisible();
+    await expect(participants.locator("article", { hasText: "AFSIM Ground Target Model" })).toBeVisible();
+    await expect(participants.locator("article", { hasText: "AFSIM Multi Domain Track Processor" })).toBeVisible();
+    await expect(participants.locator("article", { hasText: "AFSIM Weapon and Engagement Model" })).toBeVisible();
+    await expect(participants.locator("article", { hasText: "AFSIM Damage Assessment Model" })).toBeVisible();
     await expect(topology.getByRole("button", { name: /AFSIM Air Entity State/ }).first()).toBeVisible();
     await expect(topology.getByRole("button", { name: /AFSIM Engagement Result/ }).first()).toBeVisible();
     await expect(topology.getByRole("button", { name: "添加节点" })).toHaveCount(0);
@@ -116,8 +121,8 @@ test("loads real JOSim Topic contracts and generates a Gateway project from the 
     await clientCodegen.getByRole("button", { name: "预检查" }).click();
     await expect(clientCodegen.getByText("可以生成", { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect(clientCodegen).toContainText("接收 8 · 发布 9");
-    await clientCodegen.getByRole("button", { name: "生成 C 客户端库" }).click();
-    await expect(page.getByText(/已生成 ZMQ C 客户端库：\d+ 个文件/)).toBeVisible({ timeout: 20_000 });
+    await clientCodegen.getByRole("button", { name: "生成并运行 Mock 回归" }).click();
+    await expect(clientCodegen.getByText("交付验收通过", { exact: true })).toBeVisible({ timeout: 60_000 });
 
     const outputRoot = join(workspaceRoot, "generated", "protovault", "realtime-gateway");
     expect(await readFile(join(outputRoot, "CMakeLists.txt"), "utf8")).toContain("JOSim::Gateway");

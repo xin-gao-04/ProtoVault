@@ -30,13 +30,14 @@ function workspaceSummary(workspace: WorkspaceView | null): string {
   ].join("\n");
 }
 
-export default function AssistantView({ workspace, onBack }: { workspace: WorkspaceView | null; onBack: () => void }): React.JSX.Element {
+export default function AssistantView({ workspace, onBack, initialQuestion }: { workspace: WorkspaceView | null; onBack: () => void; initialQuestion?: string }): React.JSX.Element {
   const [runtimeStatus, setRuntimeStatus] = React.useState<AssistantRuntimeStatus | null>(null);
   const [selectedModel, setSelectedModel] = React.useState("");
   const [selectedModuleId, setSelectedModuleId] = React.useState<AssistantModuleId>("overview");
   const [question, setQuestion] = React.useState("如何完成一次协议字段修改并保存到 Header？");
   const [answer, setAnswer] = React.useState<AssistantAskResponse | null>(null);
   const [asking, setAsking] = React.useState(false);
+  const [statusRevision, setStatusRevision] = React.useState(0);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -55,13 +56,26 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
             endpoint: "http://127.0.0.1:11434",
             models: [],
             modelDetails: [],
-            message: error instanceof Error ? error.message : String(error)
+            message: error instanceof Error ? error.message : String(error),
+            mode: "explain-only",
+            checks: [
+              { id: "program", label: "运行程序", status: "unknown", detail: "状态检测未完成。" },
+              { id: "service", label: "本地服务", status: "fail", detail: "状态检测调用失败。" },
+              { id: "model", label: "可用模型", status: "unknown", detail: "暂时无法检查模型。" }
+            ],
+            recoverySteps: ["检查本地 AI 配置后点击重新检测。"]
           });
           setSelectedModel("");
         }
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [statusRevision]);
+
+  React.useEffect(() => {
+    if (!initialQuestion?.trim()) return;
+    setQuestion(initialQuestion.trim());
+    setAnswer(null);
+  }, [initialQuestion]);
 
   async function ask(): Promise<void> {
     const nextQuestion = question.trim();
@@ -77,6 +91,17 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
       setAnswer(response);
       if (response.model) setSelectedModel(response.model);
       setRuntimeStatus((current) => current ? { ...current, selectedModel: response.model ?? current.selectedModel } : current);
+    } catch (error) {
+      setAnswer({
+        answer: `本地 AI 调用未完成，已保留工作区不变。\n\n建议先点击“重新检测”，按运行程序、本地服务、可用模型三项依次排查。\n\n运行时信息：${error instanceof Error ? error.message : String(error)}`,
+        provider: runtimeStatus?.provider ?? "ollama",
+        endpoint: runtimeStatus?.endpoint ?? "http://127.0.0.1:11434",
+        moduleIds: [selectedModuleId],
+        fallback: true,
+        promptSize: 0,
+        elapsedMs: 0,
+        error: error instanceof Error ? error.message : String(error)
+      });
     } finally {
       setAsking(false);
     }
@@ -93,6 +118,7 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
         <p className="eyebrow">PROTO VAULT LOCAL AI</p>
         <h2>AI 使用助手</h2>
         <p>这是替代静态帮助文档的本地问答模块。系统会按问题选择少量功能模块和当前工作区摘要注入 prompt，避免把整份手册塞给模型。</p>
+        <strong className="assistant-boundary">只解释、诊断和建议，不修改 DataContract、Header 或项目配置。</strong>
       </div>
       <button className="inline-action" onClick={onBack}>返回工作台</button>
     </div>
@@ -112,6 +138,14 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
           <small>{runtimeStatus?.selectedModel ? `默认：${runtimeStatus.selectedModel}` : runtimeStatus?.message ?? "正在检测 127.0.0.1:11434"}</small>
           {selectedModelInfo && <small>{[selectedModelInfo.parameterSize, selectedModelInfo.quantization, selectedModelInfo.format].filter(Boolean).join(" · ")}</small>}
           <small>端点：{runtimeStatus?.endpoint ?? "http://127.0.0.1:11434"}</small>
+          <div className="assistant-runtime-checks" aria-label="本地 AI 诊断">
+            {(runtimeStatus?.checks ?? []).map((check) => <div key={check.id} className={check.status}>
+              <span>{check.status === "pass" ? "✓" : check.status === "fail" ? "!" : "·"}</span>
+              <div><b>{check.label}</b><small>{check.detail}</small></div>
+            </div>)}
+          </div>
+          {(runtimeStatus?.recoverySteps.length ?? 0) > 0 && <ol className="assistant-recovery-steps">{runtimeStatus?.recoverySteps.map((step) => <li key={step}>{step}</li>)}</ol>}
+          <button className="inline-action assistant-retry" disabled={asking} onClick={() => setStatusRevision((current) => current + 1)}>重新检测</button>
         </div>
         {PROTOVAULT_ASSISTANT_MODULES.map((module) => <button key={module.id} className={module.id === selectedModuleId ? "active" : ""} onClick={() => { setSelectedModuleId(module.id); setQuestion(module.summary); }}>
           <span>{module.title}</span><small>{module.summary}</small>
@@ -132,7 +166,7 @@ export default function AssistantView({ workspace, onBack }: { workspace: Worksp
             </select>
             <button className="inline-action" disabled={asking || !question.trim()} onClick={() => void ask()}>{asking ? "思考中…" : "提问"}</button>
           </div>
-          <p className="assistant-hint">提示：未连接本地运行时时，助手会返回离线知识库摘要；也可以通过环境变量接入 llama.cpp 等 OpenAI 兼容服务。</p>
+          <p className="assistant-hint">提示：未连接本地运行时时，助手会返回离线知识库摘要；也可以通过环境变量接入 llama.cpp 等 OpenAI 兼容服务。无论是否连接模型，助手都不会写入工作区。</p>
           <p className="assistant-hint">轻量模型建议使用 qwen2.5:3b；首次加载模型可能较慢，生成回答默认最多等待约 120 秒。</p>
         </article>
 

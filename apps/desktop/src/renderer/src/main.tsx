@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import type {
   GeneratedDocumentReport,
   ClientLibraryGenerationPreview,
+  ClientLibraryMockValidationReport,
   GatewayGenerationPreview,
   GatewayTopicDirection,
   GitBranchInfo,
@@ -312,6 +313,8 @@ function App(): React.JSX.Element {
   const [workspaceReport, setWorkspaceReport] = React.useState<WorkspaceReportState | null>(null);
   const [externalChange, setExternalChange] = React.useState<WorkspaceExternalChange | null>(null);
   const [centerViewMode, setCenterViewMode] = React.useState<CenterViewMode>("workspace");
+  const [showGovernanceGuide, setShowGovernanceGuide] = React.useState(false);
+  const [assistantSeed, setAssistantSeed] = React.useState("");
   const [topicStudioMode, setTopicStudioMode] = React.useState<TopicStudioMode>("contracts");
   const [selectedTopicId, setSelectedTopicId] = React.useState<string | null>(null);
   const [topicDraftSeed, setTopicDraftSeed] = React.useState<TopicFormState | null>(null);
@@ -335,6 +338,8 @@ function App(): React.JSX.Element {
   const effectiveNavigatorWidth = Math.min(navigatorWidth, responsiveLayout.navigatorMaxWidth);
   const effectiveInspectorWidth = Math.min(inspectorWidth, responsiveLayout.inspectorMaxWidth);
   const selectedType = workspace?.types.find((type) => type.id === selectedTypeId);
+  const isAfsimStyleSample = Boolean(workspace?.types.some((type) => type.qualifiedName.startsWith("afsim_demo::"))
+    || workspace?.network.topics.some((topic) => topic.topicPath.startsWith("afsim/")));
   const selectedFile = workspace?.files.find((file) => file.path === selectedFilePath);
   const activeWorkspaceTab = tabs.find((tab) => tab.id === activeTabId) ?? (previewTab?.id === activeTabId ? previewTab : null);
   const activeGitDiff = activeWorkspaceTab?.kind === "git-diff" ? gitDiffs[activeWorkspaceTab.id] ?? null : null;
@@ -430,6 +435,7 @@ function App(): React.JSX.Element {
     setActiveTabId(nextActiveTab?.id ?? null);
     if (options?.resetNavigationHistory) {
       setCenterViewMode("workspace");
+      setShowGovernanceGuide(true);
       setTopicStudioMode("contracts");
       setWorkspaceReport(null);
       setActiveAction(null);
@@ -969,6 +975,20 @@ function App(): React.JSX.Element {
     setUiNotice(seed ? "已从数据结构创建 Topic 契约草稿，请确认路径和传输配置。" : "已创建 Topic 契约草稿，请绑定数据结构后保存。");
   }
 
+  async function startTopicContractDraftForType(type: WorkspaceTypeView): Promise<void> {
+    if (!workspace) return;
+    const existing = workspace.network.topics
+      .filter((topic) => topic.typeId === type.id && topic.status !== "deprecated")
+      .sort((left, right) => Number(right.status === "approved") - Number(left.status === "approved"))[0];
+    if (!existing) {
+      await startTopicContractDraft(topicDraftFromType(workspace, type));
+      return;
+    }
+    await selectTopicStudioTopic(existing.id);
+    setCenterViewMode("josim");
+    setUiNotice(`该数据结构已经绑定 ${existing.name} v${existing.contractVersion}；已打开现有契约。需要演进时请使用“复制为新版本”。`);
+  }
+
   async function selectGatewayProfile(profileId: string): Promise<void> {
     if (profileId === selectedGatewayProfileId) return;
     if (gatewayProfileDirty) {
@@ -1026,6 +1046,7 @@ function App(): React.JSX.Element {
   }
 
   async function switchPrimaryView(nextMode: CenterViewMode): Promise<boolean> {
+    setShowGovernanceGuide(false);
     if (nextMode === centerViewMode) return true;
     if (centerViewMode === "josim" && topicStudioMode === "contracts" && topicContractDirty) {
       const discard = await requestConfirm({
@@ -1058,6 +1079,12 @@ function App(): React.JSX.Element {
     setWorkspaceReport(null);
     setCenterViewMode(nextMode);
     return true;
+  }
+
+  function openAssistantWithQuestion(question: string): void {
+    setAssistantSeed(question);
+    setShowGovernanceGuide(false);
+    setCenterViewMode("manual");
   }
 
   function resolveConfirmDialog(value: boolean): void {
@@ -2228,6 +2255,7 @@ function App(): React.JSX.Element {
   }
 
   async function previewFileTab(file: WorkspaceFileView): Promise<boolean> {
+    setShowGovernanceGuide(false);
     const tab = tabForFile(file);
     if (!(await ensureCanNavigateToTab(tab.id))) return false;
     if (tabs.some((item) => item.id === tab.id)) {
@@ -2248,6 +2276,7 @@ function App(): React.JSX.Element {
   }
 
   async function previewTypeTab(type: WorkspaceTypeView, memberId: string | null = null): Promise<boolean> {
+    setShowGovernanceGuide(false);
     const tab = tabForType(type);
     if (!(await ensureCanNavigateToTab(tab.id))) return false;
     if (tabs.some((item) => item.id === tab.id)) {
@@ -2270,6 +2299,7 @@ function App(): React.JSX.Element {
   }
 
   async function openFileTab(file: WorkspaceFileView): Promise<boolean> {
+    setShowGovernanceGuide(false);
     const tab = tabForFile(file);
     if (!(await ensureCanNavigateToTab(tab.id))) return false;
     setTabs((current) => upsertTab(current, tab));
@@ -2283,6 +2313,7 @@ function App(): React.JSX.Element {
   }
 
   async function openTypeTab(type: WorkspaceTypeView, memberId: string | null = null): Promise<boolean> {
+    setShowGovernanceGuide(false);
     const tab = tabForType(type);
     if (!(await ensureCanNavigateToTab(tab.id))) return false;
     setTabs((current) => upsertTab(current, tab));
@@ -2536,13 +2567,13 @@ function App(): React.JSX.Element {
       </button>
       <aside className="rail">
         <div className="mark" aria-hidden="true"><span>PV</span></div>
-        <button className={centerViewMode === "workspace" ? "active" : ""} aria-label="协议工作区" title="协议工作区" onClick={() => void switchPrimaryView("workspace")}>◇</button>
-        <button className={centerViewMode === "graph" ? "active" : ""} aria-label="关系图谱" title="关系图谱" disabled={!workspace} onClick={() => void switchPrimaryView("graph")}>⌬</button>
-        <button className={centerViewMode === "josim" ? "active" : ""} aria-label="Topic 工程" title="DataContract 与项目配置" disabled={!workspace} onClick={() => void switchPrimaryView("josim")}>T</button>
-        <button className={centerViewMode === "network" ? "active" : ""} aria-label="网络地图" title="项目订阅发布自动拓扑" disabled={!workspace} onClick={() => void switchPrimaryView("network")}>⇄</button>
-        <button className={centerViewMode === "git" ? "active" : ""} aria-label="源代码管理" title="源代码管理 / Git" disabled={!workspace} onClick={() => void switchPrimaryView("git")}>⑂</button>
-        <button className={centerViewMode === "manual" ? "active" : ""} aria-label="AI 使用助手" title="AI 使用助手 / 本地 Ollama" onClick={() => void switchPrimaryView("manual")}>?</button>
-        <button aria-label="问题面板 / 运行 Lint" title="问题面板 / 运行 Lint" disabled={!workspace || loading} onClick={() => { void switchPrimaryView("workspace").then((switched) => { if (switched) void runLintReport(); }); }}>!</button>
+        <button className={centerViewMode === "workspace" ? "active" : ""} aria-label="协议工作区" title="协议工作区" onClick={() => void switchPrimaryView("workspace")}><span className="rail-icon">◇</span><small>协议</small></button>
+        <button className={centerViewMode === "graph" ? "active" : ""} aria-label="关系图谱" title="关系图谱" disabled={!workspace} onClick={() => void switchPrimaryView("graph")}><span className="rail-icon">⌬</span><small>关系</small></button>
+        <button className={centerViewMode === "josim" ? "active" : ""} aria-label="Topic 工程" title="DataContract 与项目配置" disabled={!workspace} onClick={() => void switchPrimaryView("josim")}><span className="rail-icon">T</span><small>契约</small></button>
+        <button className={centerViewMode === "network" ? "active" : ""} aria-label="网络地图" title="项目订阅发布自动拓扑" disabled={!workspace} onClick={() => void switchPrimaryView("network")}><span className="rail-icon">⇄</span><small>拓扑</small></button>
+        <button className={centerViewMode === "git" ? "active" : ""} aria-label="源代码管理" title="源代码管理 / Git" disabled={!workspace} onClick={() => void switchPrimaryView("git")}><span className="rail-icon">⑂</span><small>Git</small></button>
+        <button className={centerViewMode === "manual" ? "active" : ""} aria-label="AI 使用助手" title="AI 使用助手 / 本地 Ollama" onClick={() => void switchPrimaryView("manual")}><span className="rail-icon">?</span><small>解释</small></button>
+        <button aria-label="问题面板 / 运行 Lint" title="问题面板 / 运行 Lint" disabled={!workspace || loading} onClick={() => { void switchPrimaryView("workspace").then((switched) => { if (switched) void runLintReport(); }); }}><span className="rail-icon">!</span><small>问题</small></button>
       </aside>
       <aside className={centerViewMode === "git" ? "navigator source-control-sidebar" : centerViewMode === "josim" ? "navigator josim-codegen-sidebar" : "navigator"}>
         {centerViewMode === "git" && workspace ? <GitSourceControlNavigator
@@ -2646,7 +2677,7 @@ function App(): React.JSX.Element {
           </div>
           <div className="workspace-dock-actions">
             <button aria-label="打开本地目录" title="打开本地目录" disabled={loading} onClick={() => void openWorkspace(false)}>▣</button>
-            <button aria-label={workspace ? "重新扫描当前工作区" : "加载示例项目"} title={workspace ? "重新扫描当前工作区" : "加载示例项目"} disabled={loading} onClick={() => { if (workspace) void rescanCurrentWorkspace(); else void openWorkspace(true); }}>{loading ? "…" : "↻"}</button>
+            <button aria-label={workspace ? "重新扫描当前工作区" : "示例快捷入口"} title={workspace ? "重新扫描当前工作区" : "加载示例项目"} disabled={loading} onClick={() => { if (workspace) void rescanCurrentWorkspace(); else void openWorkspace(true); }}>{loading ? "…" : "↻"}</button>
             <button aria-label="工作区设置" title="工作区设置" onClick={() => setSettingsOpen((open) => !open)}>⚙</button>
           </div>
           {settingsOpen && <div className="workspace-settings-popover" role="dialog" aria-label="工作区设置">
@@ -2757,6 +2788,7 @@ function App(): React.JSX.Element {
           </div>
         </header>}
         {(loading || scanProgress?.phase === "done") && scanProgress && <ScanProgressBar progress={scanProgress} active={loading} />}
+        {workspace && isAfsimStyleSample && <div className="sample-trust-banner" role="note"><b>AFSIM 风格虚构示例</b><span>用于演示实体、武器、地面目标和 Topic 治理，不代表 AFSIM 文件格式、官方模型或二进制兼容。</span></div>}
         {workspace && externalChange && <ExternalChangePanel
           change={externalChange}
           hasLocalDraft={Boolean(externalChange.changedPath && sourceDrafts[externalChange.changedPath] !== undefined)}
@@ -2769,10 +2801,11 @@ function App(): React.JSX.Element {
           onDismiss={() => setExternalChange(null)}
         />}
         {!workspace && <article className="welcome-panel">
-          <p className="eyebrow">PROTO VAULT · MVP</p>
-          <h2>让散落在 Header 中的协议<br />成为可管理的工程资产。</h2>
-          <p className="lede">扫描 C++ 数据结构，理解字段布局，维护语义元数据，并用受控生成与语义差异守住协议演进。</p>
-          <div className="flow"><span>扫描</span><b>→</b><span>IR</span><b>→</b><span>布局</span><b>→</b><span>生成</span><b>→</b><span>检查</span></div>
+          <p className="eyebrow">PROTO VAULT · 协议治理工作台</p>
+          <h2>让散落在 Header 中的协议<br />成为可治理、可交付的工程资产。</h2>
+          <p className="lede">先维护 DataContract，再配置项目发布与订阅；网络拓扑自动派生，C 客户端以 Mock 回归通过作为交付完成标准。</p>
+          <div className="welcome-actions"><button className="primary-action" disabled={loading} onClick={() => void openWorkspace(false)}>打开或创建协议工作区</button><button className="inline-action" disabled={loading} onClick={() => void openWorkspace(true)}>加载示例项目</button></div>
+          <div className="flow"><span>Header</span><b>→</b><span>DataContract</span><b>→</b><span>项目收发</span><b>→</b><span>Mock 验收</span><b>→</b><span>拓扑告警</span></div>
         </article>}
         {workspace && <TabStrip
           tabs={tabs}
@@ -2786,6 +2819,18 @@ function App(): React.JSX.Element {
           onOpenContextMenu={setTabContextMenu}
           onOpenFileLocation={(tab) => { void openFileLocationForTab(tab); }}
         />}
+        {workspace && showGovernanceGuide && centerViewMode === "workspace" && <section className="governance-guide" aria-label="协议治理团队入门">
+          <div className="governance-guide-hero">
+            <div><p className="eyebrow">PROTOCOL GOVERNANCE START</p><h2>从契约治理开始，而不是先画网络图</h2><p>当前工作区已完成扫描。建议先确认数据结构与 DataContract，再让项目配置派生发布订阅拓扑。</p></div>
+            <span>{workspace.network.topics.length} 契约 · {workspace.network.clientLibraryProfiles.length + workspace.network.gatewayProfiles.length} 项目</span>
+          </div>
+          <div className="governance-steps">
+            <button onClick={() => { setShowGovernanceGuide(false); setTopicStudioMode("contracts"); setCenterViewMode("josim"); }}><b>1. 治理 DataContract</b><span>去重、版本、语义、绑定结构和可生成性</span></button>
+            <button onClick={() => { setShowGovernanceGuide(false); setTopicStudioMode("library"); setCenterViewMode("josim"); }}><b>2. 配置并验收 C 项目</b><span>选择发布/接收契约，生成后运行 Mock 回归</span></button>
+            <button onClick={() => { setShowGovernanceGuide(false); setCenterViewMode("network"); }}><b>3. 复核拓扑告警</b><span>发布订阅关系由项目配置自动生成，告警不阻断交付</span></button>
+          </div>
+          <div className="governance-guide-actions"><button className="inline-action" onClick={() => setShowGovernanceGuide(false)}>先浏览 Header</button><button className="inline-action" onClick={() => openAssistantWithQuestion("请解释这个工作区的协议治理推荐顺序，以及当前需要优先关注的问题。")}>让 AI 解释当前工作区</button></div>
+        </section>}
         {workspace && workspaceReport && <WorkspaceReportPanel report={workspaceReport} workspaceRoot={workspace.rootPath} onClose={() => setWorkspaceReport(null)} />}
         {workspace && centerViewMode === "graph" && <ProtocolGraphView
           workspace={workspace}
@@ -2801,6 +2846,7 @@ function App(): React.JSX.Element {
           workspace={workspace}
           onOpenProtocolType={(typeId) => void openProtocolTypeById(typeId)}
           onOpenProjects={() => { setTopicStudioMode("library"); void switchPrimaryView("josim"); }}
+          onExplain={openAssistantWithQuestion}
         />}
         {workspace && centerViewMode === "josim" && topicStudioMode === "contracts" && <TopicContractsView
           workspace={workspace}
@@ -2835,6 +2881,7 @@ function App(): React.JSX.Element {
           onDirtyChange={setClientLibraryProfileDirty}
           onNotice={setUiNotice}
           onRequestConfirm={requestConfirm}
+          onExplain={openAssistantWithQuestion}
         />}
         {workspace && centerViewMode === "git" && <GitDiffWorkspace
           tab={activeWorkspaceTab?.kind === "git-diff" ? activeWorkspaceTab : null}
@@ -2842,7 +2889,7 @@ function App(): React.JSX.Element {
           loading={loading}
         />}
         {centerViewMode === "manual" && <React.Suspense fallback={<div className="scan-empty">正在加载 AI 使用助手…</div>}>
-          <AssistantView workspace={workspace} onBack={() => setCenterViewMode("workspace")} />
+          <AssistantView workspace={workspace} initialQuestion={assistantSeed} onBack={() => setCenterViewMode("workspace")} />
         </React.Suspense>}
         {workspace && activeAction && <StructuredActionPanel
           action={activeAction}
@@ -2897,7 +2944,7 @@ function App(): React.JSX.Element {
           onUpdateEnumValue={() => void updateEnumValueFromForm()}
           onDeleteEnumValue={() => void deleteEnumValueFromForm()}
         />}
-        {workspace && centerViewMode === "workspace" && selectedType && <ProtocolEditor
+        {workspace && !showGovernanceGuide && centerViewMode === "workspace" && selectedType && <ProtocolEditor
           type={selectedType}
           workspaceTypes={workspace.types}
           selectedMemberId={selectedMemberId}
@@ -2924,7 +2971,7 @@ function App(): React.JSX.Element {
           onOpenContextMenu={openContextMenu}
           onRequestConfirm={requestConfirm}
         />}
-        {workspace && centerViewMode === "workspace" && selectedFile && <SourceViewer
+        {workspace && !showGovernanceGuide && centerViewMode === "workspace" && selectedFile && <SourceViewer
           file={selectedFile}
           content={sourceDrafts[selectedFile.path] ?? selectedFile.content}
           diagnostics={workspace.diagnostics.filter((diagnostic) => diagnostic.file && normalizePath(diagnostic.file) === normalizePath(selectedFile.path))}
@@ -2934,7 +2981,7 @@ function App(): React.JSX.Element {
           onEditHeader={() => openStructuredAction("edit-header")}
           onOpenContextMenu={openContextMenu}
         />}
-        {workspace && centerViewMode === "workspace" && !selectedType && !selectedFile && <div className="scan-empty">已发现 {workspace.files.length} 个 Header，但尚未解析到协议类型。</div>}
+        {workspace && !showGovernanceGuide && centerViewMode === "workspace" && !selectedType && !selectedFile && <div className="scan-empty">已发现 {workspace.files.length} 个 Header，但尚未解析到协议类型。</div>}
         {workspace && contextMenu && <ContextMenu
           menu={contextMenu}
           onClose={() => setContextMenu(null)}
@@ -2964,7 +3011,7 @@ function App(): React.JSX.Element {
             setEditingEnumValueId(null);
             setActiveAction("add-enum-value");
           })}
-          onCreateTopic={(type) => runContextAction(() => { void startTopicContractDraft(topicDraftFromType(workspace, type)); })}
+          onCreateTopic={(type) => runContextAction(() => { void startTopicContractDraftForType(type); })}
           onEditFile={(file) => runContextAction(() => editFile(file))}
           onEditType={(type) => runContextAction(() => editType(type))}
           onEditField={(type, field) => runContextAction(() => { void openEditFieldAction(type, field); })}
@@ -3017,8 +3064,12 @@ function App(): React.JSX.Element {
             : <dl><dt>阶段</dt><dd>P19</dd><dt>平台</dt><dd>Windows</dd><dt>解析器</dt><dd>{workspace?.scanner ?? "Clang AST"}</dd>{workspace?.index && <><dt>索引</dt><dd>{workspace.index.engine === "sqlite" ? "持久 SQLite" : "内存"}</dd><dt>缓存</dt><dd>{workspace.index.cachedHeaderCount} Headers</dd><dt>身份</dt><dd>{workspace.index.activeIdentityCount} Objects</dd></>}</dl>}
         {workspace && <ProblemsPanel
           diagnostics={workspace.diagnostics}
+          topologyIssues={workspace.network.projectTopology.issues}
+          contracts={workspace.network.topics}
           workspaceRoot={workspace.rootPath}
           onOpenDiagnostic={(diagnostic) => { void openDiagnosticLocation(diagnostic); }}
+          onOpenTopology={() => { setCenterViewMode("network"); }}
+          onOpenContract={(topicId) => { setSelectedTopicId(topicId); setTopicStudioMode("contracts"); setCenterViewMode("josim"); }}
         />}
       </aside>
       {confirmDialog && <ConfirmDialog
@@ -4611,15 +4662,47 @@ function topicDraftFromType(workspace: WorkspaceView, type: WorkspaceTypeView): 
   };
 }
 
-function ProjectTopologyMapView({ workspace, onOpenProtocolType, onOpenProjects }: {
+function ProjectTopologyMapView({ workspace, onOpenProtocolType, onOpenProjects, onExplain }: {
   workspace: WorkspaceView;
   onOpenProtocolType(typeId: string): void;
   onOpenProjects(): void;
+  onExplain(question: string): void;
 }): React.JSX.Element {
   const topology = workspace.network.projectTopology;
   const contractById = new Map(workspace.network.topics.map((contract) => [contract.id, contract]));
   const usedContracts = new Set(topology.participants.flatMap((participant) => [...participant.publishTopicIds, ...participant.subscribeTopicIds]));
   const totalBandwidth = topology.flows.reduce((sum, flow) => sum + flow.estimatedBandwidthBps, 0);
+  const [query, setQuery] = React.useState("");
+  const [publisher, setPublisher] = React.useState("all");
+  const [subscriber, setSubscriber] = React.useState("all");
+  const [stage, setStage] = React.useState("all");
+  const stageForPath = (topicPath: string): string => {
+    const normalized = topicPath.toLocaleLowerCase();
+    if (normalized.includes("config") || normalized.includes("scenario")) return "配置/场景";
+    if (normalized.includes("command") || normalized.includes("control")) return "指令/控制";
+    if (normalized.includes("sensor")) return "传感";
+    if (normalized.includes("track")) return "航迹";
+    if (normalized.includes("state") || normalized.includes("status")) return "状态";
+    if (normalized.includes("event")) return "事件";
+    if (normalized.includes("assessment") || normalized.includes("result")) return "评估/结果";
+    return "其他";
+  };
+  const publishers = [...new Set(topology.flows.map((flow) => flow.publisherProjectName))].sort();
+  const subscribers = [...new Set(topology.flows.map((flow) => flow.subscriberProjectName))].sort();
+  const stages = [...new Set(topology.flows.map((flow) => stageForPath(flow.topicPath)))].sort();
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleFlows = topology.flows.filter((flow) => {
+    if (publisher !== "all" && flow.publisherProjectName !== publisher) return false;
+    if (subscriber !== "all" && flow.subscriberProjectName !== subscriber) return false;
+    if (stage !== "all" && stageForPath(flow.topicPath) !== stage) return false;
+    if (!normalizedQuery) return true;
+    return [flow.publisherProjectName, flow.subscriberProjectName, flow.contractName, flow.topicPath, flow.transport]
+      .some((value) => value.toLocaleLowerCase().includes(normalizedQuery));
+  });
+  const visibleProjectNames = new Set(visibleFlows.flatMap((flow) => [flow.publisherProjectName, flow.subscriberProjectName]));
+  const visibleParticipants = query || publisher !== "all" || subscriber !== "all" || stage !== "all"
+    ? topology.participants.filter((participant) => visibleProjectNames.has(participant.name))
+    : topology.participants;
 
   return <section className="network-map-view project-topology-view" aria-label="协议网络地图">
     <div className="network-hero">
@@ -4641,18 +4724,34 @@ function ProjectTopologyMapView({ workspace, onOpenProtocolType, onOpenProjects 
       <button onClick={onOpenProjects}>打开项目配置</button>
     </div>
 
+    <div className="topology-filter-bar" role="search">
+      <input aria-label="搜索拓扑数据流" value={query} placeholder="搜索项目、契约或 Topic…" onChange={(event) => setQuery(event.target.value)} />
+      <select aria-label="发布项目筛选" value={publisher} onChange={(event) => setPublisher(event.target.value)}><option value="all">全部发布项目</option>{publishers.map((name) => <option key={name} value={name}>{name}</option>)}</select>
+      <select aria-label="订阅项目筛选" value={subscriber} onChange={(event) => setSubscriber(event.target.value)}><option value="all">全部订阅项目</option>{subscribers.map((name) => <option key={name} value={name}>{name}</option>)}</select>
+      <select aria-label="数据阶段筛选" value={stage} onChange={(event) => setStage(event.target.value)}><option value="all">全部数据阶段</option>{stages.map((name) => <option key={name} value={name}>{name}</option>)}</select>
+      <small>显示 {visibleFlows.length} / {topology.flows.length} 条流</small>
+    </div>
+
     <div className="network-grid project-topology-grid">
+      <section className="project-topology-card project-flow-card">
+        <header><h3>自动生成的数据流</h3><small>发布项目 → DataContract → 订阅项目</small></header>
+        {topology.flows.length === 0 ? <div className="project-topology-empty"><b>尚未形成端到端流向</b><p>至少需要一个项目发布、另一个项目订阅同一个 DataContract。</p></div> : visibleFlows.length === 0 ? <div className="project-topology-empty"><b>当前筛选没有匹配数据流</b><p>清空搜索或放宽项目、阶段筛选。</p></div> : <div className="project-flow-list">
+          {visibleFlows.map((flow) => <article className={flow.requiresBridge ? "bridge" : ""} key={flow.id}>
+            <div className="project-flow-route"><b>{flow.publisherProjectName}</b><span>→</span><b>{flow.subscriberProjectName}</b></div>
+            <button className="link-button" onClick={() => onOpenProtocolType(flow.typeId)}>{flow.contractName} · {flow.topicPath}</button>
+            <div className="project-flow-meta"><span>{stageForPath(flow.topicPath)}</span><span>{flow.transport.toUpperCase()}</span><span>{flow.publicationPeriodMs} ms</span><span>{flow.payloadSize === undefined ? "大小未知" : formatBytes(flow.payloadSize)}</span><span>{formatBandwidth(flow.estimatedBandwidthBps)}</span></div>
+          </article>)}
+        </div>}
+      </section>
+
       <section className="project-topology-card">
         <header><h3>项目参与者</h3><small>一个生成 Profile 对应一个运行节点</small></header>
         <div className="project-participant-list">
-          {topology.participants.length === 0 && <p className="scan-empty">先创建 C 客户端或 JOSim Gateway 项目。</p>}
-          {topology.participants.map((participant) => <article key={participant.id}>
+          {visibleParticipants.length === 0 && <p className="scan-empty">没有匹配的项目参与者。</p>}
+          {visibleParticipants.map((participant) => <article key={participant.id}>
             <div><b>{participant.name}</b><span>{participant.kind === "c-client" ? "C 客户端" : "JOSim Gateway"} · {participant.transport.toUpperCase()}</span></div>
             <code>{participant.projectName}</code>
-            <dl>
-              <dt>发布</dt><dd>{participant.publishTopicIds.length || "—"}</dd>
-              <dt>订阅</dt><dd>{participant.subscribeTopicIds.length || "—"}</dd>
-            </dl>
+            <dl><dt>发布</dt><dd>{participant.publishTopicIds.length || "—"}</dd><dt>订阅</dt><dd>{participant.subscribeTopicIds.length || "—"}</dd></dl>
             {participant.publishEndpoint && <small>PUB {participant.publishEndpoint}</small>}
             {participant.subscribeEndpoint && <small>SUB {participant.subscribeEndpoint}</small>}
             <div className="project-contract-chips">
@@ -4662,22 +4761,11 @@ function ProjectTopologyMapView({ workspace, onOpenProtocolType, onOpenProjects 
           </article>)}
         </div>
       </section>
-
-      <section className="project-topology-card project-flow-card">
-        <header><h3>自动生成的数据流</h3><small>发布项目 → DataContract → 订阅项目</small></header>
-        {topology.flows.length === 0 ? <div className="project-topology-empty"><b>尚未形成端到端流向</b><p>至少需要一个项目发布、另一个项目订阅同一个 DataContract。</p></div> : <div className="project-flow-list">
-          {topology.flows.map((flow) => <article className={flow.requiresBridge ? "bridge" : ""} key={flow.id}>
-            <div className="project-flow-route"><b>{flow.publisherProjectName}</b><span>→</span><b>{flow.subscriberProjectName}</b></div>
-            <button className="link-button" onClick={() => onOpenProtocolType(flow.typeId)}>{flow.contractName} · {flow.topicPath}</button>
-            <div className="project-flow-meta"><span>{flow.transport.toUpperCase()}</span><span>{flow.publicationPeriodMs} ms</span><span>{flow.payloadSize === undefined ? "大小未知" : formatBytes(flow.payloadSize)}</span><span>{formatBandwidth(flow.estimatedBandwidthBps)}</span></div>
-          </article>)}
-        </div>}
-      </section>
     </div>
 
     <section className="project-topology-card topology-diagnostics">
-      <header><h3>拓扑完整性</h3><small>自动检查孤立发布、孤立订阅和跨传输桥接</small></header>
-      {topology.issues.length === 0 ? <p className="status-ok">所有项目订阅都能找到发布来源，且传输类型一致。</p> : <ul>{topology.issues.map((issue) => <li className={issue.kind === "transport-bridge" ? "warning" : "error"} key={issue.id}>{issue.message}</li>)}</ul>}
+      <header><div><h3>拓扑完整性告警</h3><small>孤立发布、孤立订阅和跨传输桥接均为非阻断提示</small></div>{topology.issues.length > 0 && <button className="inline-action" onClick={() => onExplain(`请解释当前项目拓扑的 ${topology.issues.length} 条完整性告警，按影响排序并给出人工处理建议。告警如下：${topology.issues.map((issue) => issue.message).join("；")}`)}>AI 解释告警</button>}</header>
+      {topology.issues.length === 0 ? <p className="status-ok">所有项目订阅都能找到发布来源，且传输类型一致。</p> : <ul>{topology.issues.map((issue) => <li className="warning" key={issue.id}><b>非阻断</b>{issue.message}</li>)}</ul>}
     </section>
   </section>;
 }
@@ -4958,6 +5046,9 @@ function TopicContractsView({ workspace, selectedTopicId, initialDraft, loading,
   }, [dirty, onDirtyChange]);
 
   const selectedType = workspace.types.find((type) => type.id === form.typeId);
+  const existingTypeContracts = workspace.network.topics.filter((topic) => !selectedTopic
+    && topic.status !== "deprecated"
+    && topic.typeId === form.typeId);
   const draftDiagnostics = topicDraftDiagnostics(selectedType);
   const eligible = draftDiagnostics.length === 0;
   const normalizedSearch = typeSearch.trim().toLocaleLowerCase();
@@ -5062,10 +5153,14 @@ function TopicContractsView({ workspace, selectedTopicId, initialDraft, loading,
     <div className="codegen-step-grid topic-contract-grid">
       <section className="codegen-card topic-identity-card">
         <header><span>1</span><div><h3>名称与数据结构</h3><small>日常只需要确认名称、Topic 和 Struct；代码名称会用于生成 set/get API。</small></div></header>
+        {existingTypeContracts.length > 0 && <div className="contract-duplicate-warning" role="alert">
+          <div><b>该 Struct 已有 DataContract</b><span>优先复用或创建新版本，避免同一数据结构产生无意的语义分叉。</span></div>
+          <div className="network-form-actions"><button onClick={() => onSelectTopic(existingTypeContracts[0].id)}>打开现有契约</button><button onClick={() => onCreateVersion(existingTypeContracts[0])}>基于现有创建新版本</button></div>
+        </div>}
         <div className="contract-status-strip"><span className={`contract-status ${form.status}`}>{form.status}</span><b>{form.contractVersion}</b>{form.supersedesContractId && <small>新版本草稿 · 自动关联旧契约</small>}</div>
         <div className="codegen-form-grid">
           <label>契约名称<input aria-label="Topic 名称" disabled={contentLocked} value={form.name} onChange={(event) => { const name = event.target.value; const previousAuto = semanticIdentifier(form.name); setForm({ ...form, name, semanticName: !form.semanticName || form.semanticName === previousAuto ? semanticIdentifier(name) : form.semanticName }); }} placeholder="平台运动状态" /></label>
-          <label>代码名称<input disabled={contentLocked} value={form.semanticName} onChange={(event) => setForm({ ...form, semanticName: semanticIdentifier(event.target.value) })} placeholder="platform_state" /><small>生成 pv_set_platform_state / pv_get_platform_state</small></label>
+          <label>代码名称<input disabled={contentLocked} value={form.semanticName} onChange={(event) => setForm({ ...form, semanticName: semanticIdentifier(event.target.value) })} placeholder="platform_state" /><small>生成 set_{form.semanticName || "contract"} / get_{form.semanticName || "contract"} 形式的类型化 API</small></label>
           <label>Topic 路径<input disabled={contentLocked} value={form.topicPath} onChange={(event) => setForm({ ...form, topicPath: event.target.value })} placeholder="$RTRun 或 radar.track.state" /></label>
           <label>负责人<input disabled={contentLocked} value={form.owner} onChange={(event) => setForm({ ...form, owner: event.target.value })} placeholder="model-integration-team" /><small>提交评审时必填</small></label>
           <label>版本<input disabled={contentLocked} value={form.contractVersion} onChange={(event) => setForm({ ...form, contractVersion: event.target.value })} placeholder="1.0.0" /></label>
@@ -5091,6 +5186,7 @@ function TopicContractsView({ workspace, selectedTopicId, initialDraft, loading,
 
       <section className="codegen-card codegen-preview-card topic-validation-card">
         <header><span>3</span><div><h3>下一步</h3><small>用明确按钮推进生命周期，不再手动选择状态。</small></div></header>
+        <p className="approval-scope-note">本轮暂不扩展多人审批流；状态仅作为本地治理与生成门禁。approved 内容保持冻结，变更请复制为新版本。</p>
         <div className={eligible && form.status === "approved" ? "codegen-ready" : "codegen-blocked"}><b>{!eligible ? "DataContract 尚不可生成" : form.status === "approved" ? "DataContract 已批准" : `当前状态：${form.status}`}</b><span>{selectedType?.qualifiedName ?? "未绑定数据结构"}</span>{selectedTopic?.schemaHash && <code>Schema {selectedTopic.schemaHash.slice(0, 16)}…</code>}</div>
         {draftDiagnostics.length > 0 && <ul className="codegen-diagnostics">{draftDiagnostics.map((message) => <li className="error" key={message}>{message}</li>)}</ul>}
         {selectedType && selectedType.fields.length > 0 && <div className="topic-field-preview"><h4>载荷字段</h4>{selectedType.fields.slice(0, 8).map((field) => <div key={field.id}><code>{field.type}</code><b>{field.name}</b><span>{field.note || "—"}</span></div>)}{selectedType.fields.length > 8 && <small>另有 {selectedType.fields.length - 8} 个字段</small>}</div>}
@@ -5346,7 +5442,7 @@ function JOSimCodegenInspector({ workspace, selectedProfileId }: { workspace: Wo
   </>;
 }
 
-function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWorkspaceChange, onSelectProfile, onDirtyChange, onNotice, onRequestConfirm }: {
+function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWorkspaceChange, onSelectProfile, onDirtyChange, onNotice, onRequestConfirm, onExplain }: {
   workspace: WorkspaceView;
   selectedProfileId: string | null;
   loading: boolean;
@@ -5355,28 +5451,77 @@ function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWor
   onDirtyChange(dirty: boolean): void;
   onNotice(message: string): void;
   onRequestConfirm(dialog: ConfirmDialogState): Promise<boolean>;
+  onExplain(question: string): void;
 }): React.JSX.Element {
   const selectedProfile = workspace.network.clientLibraryProfiles.find((profile) => profile.id === selectedProfileId) ?? null;
   const baseline = React.useMemo(() => selectedProfile ? formFromClientLibraryProfile(selectedProfile) : emptyClientLibraryProfileForm(), [selectedProfile, selectedProfileId]);
   const [form, setForm] = React.useState<ClientLibraryProfileFormState>(baseline);
   const [pending, setPending] = React.useState(false);
   const [preview, setPreview] = React.useState<ClientLibraryGenerationPreview | null>(null);
+  const [validation, setValidation] = React.useState<ClientLibraryMockValidationReport | null>(null);
+  const [contractSearch, setContractSearch] = React.useState("");
+  const [contractDomain, setContractDomain] = React.useState("all");
+  const [selectedOnly, setSelectedOnly] = React.useState(Boolean(selectedProfile));
+  const [activeStep, setActiveStep] = React.useState<1 | 2 | 3>(1);
 
-  React.useEffect(() => { setForm(baseline); setPreview(null); }, [baseline, selectedProfileId]);
+  React.useEffect(() => {
+    setForm(baseline);
+    setPreview(null);
+    setValidation(null);
+    setSelectedOnly(Boolean(selectedProfile));
+    setActiveStep(1);
+  }, [baseline, selectedProfile, selectedProfileId]);
   const dirty = JSON.stringify(form) !== JSON.stringify(baseline);
   React.useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
+  React.useEffect(() => {
+    if (dirty) {
+      setPreview(null);
+      setValidation(null);
+    }
+  }, [dirty]);
 
   const selectionByTopic = React.useMemo(() => new Map(form.topicSelections.map((selection) => [selection.topicId, selection])), [form.topicSelections]);
   const approvedContracts = workspace.network.topics.filter((topic) => topic.status === "approved" && topic.eligible);
+  const contractDomains = React.useMemo(() => [...new Set(workspace.network.topics.map((topic) => topic.topicPath.split("/").slice(0, 2).join("/") || "其他"))].sort(), [workspace.network.topics]);
+  const visibleContracts = React.useMemo(() => {
+    const query = contractSearch.trim().toLocaleLowerCase();
+    return workspace.network.topics.filter((topic) => {
+      const selected = selectionByTopic.has(topic.id);
+      const domain = topic.topicPath.split("/").slice(0, 2).join("/") || "其他";
+      return (!selectedOnly || selected)
+        && (contractDomain === "all" || domain === contractDomain)
+        && (!query || `${topic.name} ${topic.semanticName} ${topic.topicPath} ${topic.protocolName ?? topic.typeId}`.toLocaleLowerCase().includes(query));
+    });
+  }, [contractDomain, contractSearch, selectedOnly, selectionByTopic, workspace.network.topics]);
+  const selectionSummary = React.useMemo(() => ({
+    receive: form.topicSelections.filter((item) => item.direction === "receive").length,
+    publish: form.topicSelections.filter((item) => item.direction === "publish").length,
+    both: form.topicSelections.filter((item) => item.direction === "both").length
+  }), [form.topicSelections]);
 
   function updateSelection(topicId: string, selected: boolean): void {
     setForm((current) => ({ ...current, topicSelections: selected ? [...current.topicSelections.filter((item) => item.topicId !== topicId), { topicId, direction: "receive" }] : current.topicSelections.filter((item) => item.topicId !== topicId) }));
     setPreview(null);
+    setValidation(null);
   }
 
   function updateDirection(topicId: string, direction: GatewayTopicDirection): void {
     setForm((current) => ({ ...current, topicSelections: current.topicSelections.map((selection) => selection.topicId === topicId ? { ...selection, direction } : selection) }));
     setPreview(null);
+    setValidation(null);
+  }
+
+  function applyVisibleDirection(direction: GatewayTopicDirection): void {
+    const ids = new Set(visibleContracts.filter((topic) => topic.status === "approved" && topic.eligible).map((topic) => topic.id));
+    setForm((current) => ({
+      ...current,
+      topicSelections: [
+        ...current.topicSelections.filter((selection) => !ids.has(selection.topicId)),
+        ...[...ids].map((topicId) => ({ topicId, direction }))
+      ]
+    }));
+    setPreview(null);
+    setValidation(null);
   }
 
   async function saveProfile(): Promise<WorkspaceClientLibraryProfileView | null> {
@@ -5421,14 +5566,19 @@ function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWor
     } catch (error) { onNotice(error instanceof Error ? error.message : String(error)); } finally { setPending(false); }
   }
 
-  async function generateProject(): Promise<void> {
+  async function generateAndValidateProject(): Promise<void> {
     const profile = await saveProfile();
     if (!profile) return;
     setPending(true);
     try {
       const result = await window.protoVault.generateClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
       setPreview(result);
-      onNotice(`已生成 ZMQ C 客户端库：${result.writtenFiles.length} 个文件。`);
+      onNotice(`已生成 ${result.writtenFiles.length} 个文件，正在运行 Mock 回归…`);
+      const validationResult = await window.protoVault.validateClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
+      setValidation(validationResult);
+      onNotice(validationResult.passed
+        ? `交付验收通过：${result.writtenFiles.length} 个文件，Mock 回归通过。`
+        : "生成完成，但 Mock 回归未通过；请展开失败步骤处理后再交付。");
     } catch (error) { onNotice(error instanceof Error ? error.message : String(error)); } finally { setPending(false); }
   }
 
@@ -5450,39 +5600,59 @@ function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWor
       <div><p className="eyebrow">TYPED C CLIENT CODEGEN</p><h2>{selectedProfile ? "编辑 C 客户端库" : "创建 C 客户端库"}</h2><p>从 approved DataContract 生成稳定 C ABI：业务层只写发布结构体、读最新缓存；后台线程负责定时发布、ZMQ 订阅、Wire 校验与缓存时效。</p></div>
       <div className="network-kpis"><span><b>{form.topicSelections.length}</b><small>DataContracts</small></span><span><b>{form.transport.toUpperCase()}</b><small>传输适配器</small></span><span><b>{form.ioThreads}</b><small>I/O 线程</small></span></div>
     </div>
+    <div className="codegen-mobile-stepper" aria-label="C 客户端配置步骤">
+      <button className={activeStep === 1 ? "active" : ""} onClick={() => setActiveStep(1)}>1 基础配置</button>
+      <button className={activeStep === 2 ? "active" : ""} onClick={() => setActiveStep(2)}>2 收发契约</button>
+      <button className={activeStep === 3 ? "active" : ""} onClick={() => setActiveStep(3)}>3 Mock 验收</button>
+    </div>
     <div className="codegen-step-grid">
-      <section className="codegen-card codegen-config-card">
+      <section className={`codegen-card codegen-config-card codegen-step-1 ${activeStep !== 1 ? "compact-step-hidden" : ""}`}>
         <header><span>1</span><div><h3>库身份与传输适配器</h3><small>公开 API 与 ZMQ 实现解耦，后续可增加 DDS、共享内存等适配器。</small></div></header>
         <div className="codegen-form-grid">
           <label>Profile 名称<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
           <label>CMake 工程<input value={form.projectName} onChange={(event) => setForm({ ...form, projectName: event.target.value })} /></label>
-          <label>库名称<input value={form.libraryName} onChange={(event) => setForm({ ...form, libraryName: event.target.value })} /></label>
-          <label>C API 前缀<input value={form.apiPrefix} onChange={(event) => setForm({ ...form, apiPrefix: event.target.value })} /></label>
           <label>输出目录<input value={form.outputDirectory} onChange={(event) => setForm({ ...form, outputDirectory: event.target.value })} /></label>
           <label>底层传输<select value={form.transport} onChange={(event) => setForm({ ...form, transport: event.target.value as "zmq" })}><option value="zmq">ZeroMQ</option></select></label>
-          <label>I/O 线程<input value={form.ioThreads} onChange={(event) => setForm({ ...form, ioThreads: event.target.value })} inputMode="numeric" /></label>
-          <label>发布端点<input value={form.publishEndpoint} onChange={(event) => setForm({ ...form, publishEndpoint: event.target.value })} /></label>
-          <label>发布端模式<select value={form.publishMode} onChange={(event) => setForm({ ...form, publishMode: event.target.value as "bind" | "connect" })}><option value="bind">Bind</option><option value="connect">Connect</option></select></label>
-          <label>订阅端点<input value={form.subscribeEndpoint} onChange={(event) => setForm({ ...form, subscribeEndpoint: event.target.value })} /></label>
-          <label>订阅端模式<select value={form.subscribeMode} onChange={(event) => setForm({ ...form, subscribeMode: event.target.value as "bind" | "connect" })}><option value="connect">Connect</option><option value="bind">Bind</option></select></label>
         </div>
+        <details className="codegen-advanced">
+          <summary>高级设置 · API 名称、线程和 ZMQ 端点</summary>
+          <div className="codegen-form-grid">
+            <label>库名称<input value={form.libraryName} onChange={(event) => setForm({ ...form, libraryName: event.target.value })} /></label>
+            <label>C API 前缀<input value={form.apiPrefix} onChange={(event) => setForm({ ...form, apiPrefix: event.target.value })} /></label>
+            <label>I/O 线程<input value={form.ioThreads} onChange={(event) => setForm({ ...form, ioThreads: event.target.value })} inputMode="numeric" /></label>
+            <label>发布端点<input value={form.publishEndpoint} onChange={(event) => setForm({ ...form, publishEndpoint: event.target.value })} /></label>
+            <label>发布端模式<select value={form.publishMode} onChange={(event) => setForm({ ...form, publishMode: event.target.value as "bind" | "connect" })}><option value="bind">Bind</option><option value="connect">Connect</option></select></label>
+            <label>订阅端点<input value={form.subscribeEndpoint} onChange={(event) => setForm({ ...form, subscribeEndpoint: event.target.value })} /></label>
+            <label>订阅端模式<select value={form.subscribeMode} onChange={(event) => setForm({ ...form, subscribeMode: event.target.value as "bind" | "connect" })}><option value="connect">Connect</option><option value="bind">Bind</option></select></label>
+          </div>
+        </details>
         <div className="network-form-actions"><button disabled={busy} onClick={() => void saveProfile()}>{selectedProfile ? "保存配置" : "创建配置"}</button>{selectedProfile && <button className="danger" disabled={busy} onClick={() => void deleteProfile()}>删除配置</button>}</div>
       </section>
 
-      <section className="codegen-card codegen-topic-card">
+      <section className={`codegen-card codegen-topic-card codegen-step-2 ${activeStep !== 2 ? "compact-step-hidden" : ""}`}>
         <header><span>2</span><div><h3>选择 approved DataContract</h3><small>方向决定生成 set、get 或双向 API；周期和缓存 TTL 来自 DataContract。</small></div></header>
-        {workspace.network.topics.length === 0 ? <p className="include-path-empty">尚未定义 DataContract。</p> : <div className="codegen-topic-table"><table><thead><tr><th>选择</th><th>DataContract / Struct</th><th>方向</th><th>周期 / TTL</th><th>状态</th></tr></thead><tbody>{workspace.network.topics.map((topic) => {
+        <div className="contract-selection-summary"><b>{form.topicSelections.length} 个已选</b><span>仅接收 {selectionSummary.receive}</span><span>仅发布 {selectionSummary.publish}</span><span>双向 {selectionSummary.both}</span></div>
+        <div className="contract-selection-toolbar">
+          <input aria-label="筛选 DataContract" value={contractSearch} placeholder="搜索名称、Topic、Struct…" onChange={(event) => setContractSearch(event.target.value)} />
+          <select aria-label="DataContract 领域" value={contractDomain} onChange={(event) => setContractDomain(event.target.value)}><option value="all">全部领域</option>{contractDomains.map((domain) => <option key={domain} value={domain}>{domain}</option>)}</select>
+          <label><input type="checkbox" checked={selectedOnly} onChange={(event) => setSelectedOnly(event.target.checked)} />只看已选</label>
+        </div>
+        {workspace.network.topics.length === 0 ? <p className="include-path-empty">尚未定义 DataContract。</p> : visibleContracts.length === 0 ? <p className="include-path-empty">当前筛选条件没有匹配契约。</p> : <div className="codegen-topic-table"><table><thead><tr><th>选择</th><th>DataContract / Struct</th><th>方向</th><th>周期 / TTL</th><th>状态</th></tr></thead><tbody>{visibleContracts.map((topic) => {
           const selection = selectionByTopic.get(topic.id);
           const ready = topic.status === "approved" && topic.eligible;
           return <tr key={topic.id} className={!ready ? "invalid" : ""}><td><input type="checkbox" checked={Boolean(selection)} disabled={!ready} onChange={(event) => updateSelection(topic.id, event.target.checked)} /></td><td><b>{topic.semanticName} v{topic.contractVersion}</b><small>{topic.protocolName ?? topic.typeId} · {topic.topicPath}</small></td><td>{selection ? <select value={selection.direction} onChange={(event) => updateDirection(topic.id, event.target.value as GatewayTopicDirection)}><option value="receive">接收缓存</option><option value="publish">定时发布</option><option value="both">双向</option></select> : "—"}</td><td>{topic.publicationPeriodMs} / {topic.cacheTtlMs} ms</td><td><span className={ready ? "status-ok" : "status-error"}>{topic.status}</span></td></tr>;
         })}</tbody></table></div>}
-        <div className="network-form-actions"><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: approvedContracts.map((topic) => ({ topicId: topic.id, direction: "receive" })) })}>选择全部 approved</button><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: [] })}>清空</button></div>
+        <div className="network-form-actions"><button disabled={busy} onClick={() => applyVisibleDirection("receive")}>筛选结果设为接收</button><button disabled={busy} onClick={() => applyVisibleDirection("publish")}>设为发布</button><button disabled={busy} onClick={() => applyVisibleDirection("both")}>设为双向</button><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: approvedContracts.map((topic) => ({ topicId: topic.id, direction: "receive" })) })}>全部 approved 设为接收</button><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: [] })}>清空</button></div>
       </section>
 
-      <section className="codegen-card codegen-preview-card">
-        <header><span>3</span><div><h3>预检查与生成</h3><small>生成 C90 风格代码、CMake 工程、ZMQ/Mock 适配器、类型化 set/get 和缓存回归测试。</small></div></header>
-        <div className="network-form-actions"><button disabled={busy} onClick={() => void previewProject()}>预检查</button><button disabled={busy || form.topicSelections.length === 0} onClick={() => void generateProject()}>生成 C 客户端库</button>{preview?.outputPath && <button onClick={() => void window.protoVault.openFileLocation({ workspaceRoot: workspace.rootPath, filePath: preview.outputPath })}>打开目录</button>}</div>
+      <section className={`codegen-card codegen-preview-card codegen-step-3 ${activeStep !== 3 ? "compact-step-hidden" : ""}`}>
+        <header><span>3</span><div><h3>预检查、生成与 Mock 验收</h3><small>交付完成标准：生成 C90 库后，使用 Mock 传输完成配置、编译和缓存回归。</small></div></header>
+        <div className="network-form-actions"><button disabled={busy} onClick={() => void previewProject()}>预检查</button><button className="primary-action" disabled={busy || form.topicSelections.length === 0} onClick={() => void generateAndValidateProject()}>{busy ? "正在处理…" : "生成并运行 Mock 回归"}</button>{preview?.outputPath && <button onClick={() => void window.protoVault.openFileLocation({ workspaceRoot: workspace.rootPath, filePath: preview.outputPath })}>打开目录</button>}</div>
         {!preview ? <p className="include-path-empty">保存 Profile 后执行预检查。</p> : <><div className={preview.ready ? "codegen-ready" : "codegen-blocked"}><b>{preview.ready ? "可以生成" : "存在阻断问题"}</b><span>接收 {preview.receiveTopicCount} · 发布 {preview.publishTopicCount}</span><code>{preview.outputPath}</code></div>{preview.diagnostics.length > 0 && <ul className="codegen-diagnostics">{preview.diagnostics.map((diagnostic, index) => <li key={`${diagnostic.message}:${index}`} className={diagnostic.severity}>{diagnostic.message}</li>)}</ul>}<div className="codegen-file-list">{preview.files.map((file) => <div key={file.relativePath}><span className={file.ownership}>{file.ownership === "user" ? "USER" : "GEN"}</span><code>{file.relativePath}</code><small>{file.content.length} chars</small></div>)}</div></>}
+        {validation && <section className={validation.passed ? "mock-validation passed" : "mock-validation failed"} aria-label="Mock 回归结果">
+          <header><div><b>{validation.passed ? "交付验收通过" : "交付验收未通过"}</b><span>{validation.summary}</span></div><code>{validation.buildPath}</code><button className="inline-action" onClick={() => onExplain(`请解释这次 C 客户端 Mock 回归结果，指出失败原因或通过后仍需人工复核的交付项。结果：${validation.summary}。步骤：${validation.steps.map((step) => `${step.label}=${step.status}`).join("，")}`)}>AI 解释结果</button></header>
+          <div className="mock-validation-steps">{validation.steps.map((step) => <details key={step.id} open={step.status === "failed"}><summary><span className={step.status}>{step.status === "passed" ? "通过" : step.status === "failed" ? "失败" : "跳过"}</span><b>{step.label}</b><small>{step.durationMs} ms</small></summary><code>{step.command}</code><pre>{step.output}</pre></details>)}</div>
+        </section>}
       </section>
     </div>
   </section>;

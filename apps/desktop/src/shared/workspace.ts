@@ -790,6 +790,27 @@ export interface GenerateClientLibraryProjectInput {
   profileId: string;
 }
 
+export interface ClientLibraryMockValidationStep {
+  id: "configure" | "build" | "test";
+  label: string;
+  status: "passed" | "failed" | "skipped";
+  durationMs: number;
+  command: string;
+  output: string;
+}
+
+export interface ClientLibraryMockValidationReport {
+  profileId: string;
+  projectName: string;
+  outputPath: string;
+  buildPath: string;
+  passed: boolean;
+  startedAt: string;
+  completedAt: string;
+  steps: ClientLibraryMockValidationStep[];
+  summary: string;
+}
+
 export interface GatewayGenerationFile {
   relativePath: string;
   ownership: "generated" | "user";

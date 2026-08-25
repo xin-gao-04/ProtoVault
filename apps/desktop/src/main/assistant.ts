@@ -9,6 +9,10 @@ import {
   type AssistantProvider,
   type AssistantRuntimeStatus
 } from "../shared/assistant";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_ENDPOINTS: Record<AssistantProvider, string> = {
   ollama: "http://127.0.0.1:11434",
@@ -16,7 +20,7 @@ const DEFAULT_ENDPOINTS: Record<AssistantProvider, string> = {
 };
 const STATUS_TIMEOUT_MS = readPositiveIntegerEnv(["PROTOVAULT_LOCAL_AI_STATUS_TIMEOUT_MS", "PROTOVAULT_OLLAMA_STATUS_TIMEOUT_MS"], 3_000);
 const GENERATE_TIMEOUT_MS = readPositiveIntegerEnv(["PROTOVAULT_LOCAL_AI_GENERATE_TIMEOUT_MS", "PROTOVAULT_OLLAMA_GENERATE_TIMEOUT_MS"], 120_000);
-const MAX_OUTPUT_TOKENS = readPositiveIntegerEnv(["PROTOVAULT_LOCAL_AI_MAX_TOKENS", "PROTOVAULT_OLLAMA_NUM_PREDICT"], 700);
+const MAX_OUTPUT_TOKENS = readPositiveIntegerEnv(["PROTOVAULT_LOCAL_AI_MAX_TOKENS", "PROTOVAULT_OLLAMA_NUM_PREDICT"], 320);
 const CONTEXT_TOKENS = readPositiveIntegerEnv(["PROTOVAULT_LOCAL_AI_CONTEXT_TOKENS"], 4_096);
 const MODEL_PREFERENCE = ["qwen2.5:3b", "qwen2.5:1.5b", "qwen3:4b", "qwen", "deepseek", "llama3.1", "llama3", "mistral", "gemma"];
 
@@ -118,16 +122,25 @@ function isAbortError(error: unknown): boolean {
 
 async function fetchJson<T>(url: string, init: RequestInit | undefined, timeoutMs: number, runtimeLabel: string): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
+  let timer: NodeJS.Timeout | undefined;
+  const request = (async (): Promise<T> => {
     const response = await fetch(url, { ...init, signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
     return await response.json() as T;
+  })();
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${runtimeLabel} 请求超过 ${Math.round(timeoutMs / 1_000)} 秒未返回，已中止。`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([request, timeout]);
   } catch (error) {
     if (isAbortError(error)) throw new Error(`${runtimeLabel} 请求超过 ${Math.round(timeoutMs / 1_000)} 秒未返回，已中止。`);
     throw error;
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -156,8 +169,32 @@ async function listRuntimeModels(config: LocalRuntimeConfig): Promise<AssistantM
   return (payload.data ?? []).flatMap((model) => model.id ? [{ name: model.id }] : []);
 }
 
+async function detectOllamaProgram(): Promise<boolean | null> {
+  if (process.platform !== "win32") return null;
+  try {
+    await execFileAsync("where.exe", ["ollama"], { windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getAssistantRuntimeStatus(): Promise<AssistantRuntimeStatus> {
   const config = runtimeConfig();
+  const programAvailable = config.provider === "ollama" ? await detectOllamaProgram() : null;
+  const programCheck = config.provider === "ollama"
+    ? {
+        id: "program" as const,
+        label: "运行程序",
+        status: programAvailable ? "pass" as const : "fail" as const,
+        detail: programAvailable ? "已找到 ollama 命令。" : "未找到 ollama 命令，请先安装 Ollama。"
+      }
+    : {
+        id: "program" as const,
+        label: "运行程序",
+        status: "unknown" as const,
+        detail: "OpenAI 兼容服务由外部程序提供，ProtoVault 不负责启动。"
+      };
   try {
     const modelDetails = await listRuntimeModels(config);
     const models = modelDetails.map((model) => model.name);
@@ -169,7 +206,16 @@ export async function getAssistantRuntimeStatus(): Promise<AssistantRuntimeStatu
       models,
       modelDetails,
       selectedModel: selectModel(models, undefined, config.configuredModel),
-      message: models.length > 0 ? undefined : `${runtimeLabel} 已连接，但没有返回可用模型。`
+      message: models.length > 0 ? undefined : `${runtimeLabel} 已连接，但没有返回可用模型。`,
+      mode: "explain-only",
+      checks: [
+        programCheck,
+        { id: "service", label: "本地服务", status: "pass", detail: `已连接 ${config.endpoint}。` },
+        { id: "model", label: "可用模型", status: models.length > 0 ? "pass" : "fail", detail: models.length > 0 ? `发现 ${models.length} 个模型。` : "服务在线，但没有可用模型。" }
+      ],
+      recoverySteps: models.length > 0 ? [] : config.provider === "ollama"
+        ? ["运行 ollama pull qwen2.5:3b 下载轻量模型。", "完成后点击重新检测。"]
+        : ["确认兼容服务的 /v1/models 能返回至少一个模型。", "完成后点击重新检测。"]
     };
   } catch (error) {
     const hint = config.provider === "ollama"
@@ -181,7 +227,21 @@ export async function getAssistantRuntimeStatus(): Promise<AssistantRuntimeStatu
       endpoint: config.endpoint,
       models: [],
       modelDetails: [],
-      message: `无法连接本地 AI 运行时。${hint}${error instanceof Error ? ` ${error.message}` : ""}`
+      message: `无法连接本地 AI 运行时。${hint}${error instanceof Error ? ` ${error.message}` : ""}`,
+      mode: "explain-only",
+      checks: [
+        programCheck,
+        { id: "service", label: "本地服务", status: "fail", detail: `无法连接 ${config.endpoint}。` },
+        { id: "model", label: "可用模型", status: "unknown", detail: "服务未连接，暂时无法检查模型。" }
+      ],
+      recoverySteps: config.provider === "ollama"
+        ? [
+            ...(programAvailable === false ? ["安装 Ollama，并确保 ollama 命令已加入 PATH。"] : []),
+            "运行 ollama serve 启动本地服务。",
+            "运行 ollama pull qwen2.5:3b 下载轻量模型。",
+            "回到此页点击重新检测。"
+          ]
+        : ["启动本地 OpenAI 兼容服务。", "检查 PROTOVAULT_LOCAL_AI_ENDPOINT。", "回到此页点击重新检测。"]
     };
   }
 }
@@ -265,7 +325,7 @@ async function generateWithRuntime(config: LocalRuntimeConfig, model: string, pr
 
 export async function askLocalAssistant(input: AssistantAskInput): Promise<AssistantAskResponse> {
   const startedAt = Date.now();
-  const modules = selectAssistantModules(input.question, input.moduleId);
+  const modules = selectAssistantModules(input.question, input.moduleId, 2);
   const moduleIds = modules.map((module) => module.id);
   const prompt = buildAssistantPrompt(input, modules);
   const status = await getAssistantRuntimeStatus();

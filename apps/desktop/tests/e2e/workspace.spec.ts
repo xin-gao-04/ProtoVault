@@ -336,7 +336,8 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(page.getByRole("button", { name: "保存修改" })).toBeVisible();
     await expect(page.getByRole("button", { name: "删除字段" })).toBeVisible();
     await actionPanel.getByRole("button", { name: "关闭", exact: true }).click();
-    await expect(page.getByText("没有扫描问题")).toBeVisible();
+    await expect(page.getByText("扫描 0 · 契约 0 · 拓扑 1")).toBeVisible();
+    await expect(page.getByText(/尚未创建项目配置；网络拓扑将在项目选择发布\/订阅 DataContract 后自动出现/)).toBeVisible();
     await expect(page.getByText("__vcrt_va_list_is_reference")).toHaveCount(0);
 
     await page.getByRole("button", { name: "折叠类型 demo::radar::RadarTrack", exact: true }).click();

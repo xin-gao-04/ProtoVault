@@ -119,6 +119,7 @@ import {
   updateTopic,
   previewJosimGatewayProject,
   previewClientLibraryProject,
+  validateClientLibraryProject,
   sampleWorkspacePath,
   scanWorkspace,
   updateDataFlow,
@@ -416,6 +417,7 @@ app.whenReady().then(() => {
   ipcMain.handle("client-library:delete-profile", (event, input: DeleteClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, deleteClientLibraryProfile));
   ipcMain.handle("client-library:preview-project", (_event, input: GenerateClientLibraryProjectInput) => previewClientLibraryProject(input));
   ipcMain.handle("client-library:generate-project", (_event, input: GenerateClientLibraryProjectInput) => generateClientLibraryProject(input));
+  ipcMain.handle("client-library:validate-mock", (_event, input: GenerateClientLibraryProjectInput) => validateClientLibraryProject(input));
   ipcMain.handle("network:create-flow-view", (event, input: CreateNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, createNetworkFlowView));
   ipcMain.handle("network:update-flow-view", (event, input: UpdateNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, updateNetworkFlowView));
   ipcMain.handle("network:delete-flow-view", (event, input: DeleteNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, deleteNetworkFlowView));

@@ -61,6 +61,13 @@ export interface AssistantInferenceMetrics {
   tokensPerSecond?: number;
 }
 
+export interface AssistantRuntimeCheck {
+  id: "program" | "service" | "model";
+  label: string;
+  status: "pass" | "fail" | "unknown";
+  detail: string;
+}
+
 export interface AssistantRuntimeStatus {
   available: boolean;
   provider: AssistantProvider;
@@ -69,6 +76,9 @@ export interface AssistantRuntimeStatus {
   modelDetails: AssistantModelInfo[];
   selectedModel?: string;
   message?: string;
+  mode: "explain-only";
+  checks: AssistantRuntimeCheck[];
+  recoverySteps: string[];
 }
 
 export const PROTOVAULT_ASSISTANT_MODULES: AssistantKnowledgeModule[] = [
@@ -308,6 +318,7 @@ ${module.content.trim()}
 3. 如果涉及保存、删除、写入 Header、Git Tag，必须提醒冲突保护和前置条件。
 4. 不要编造未出现在知识库中的功能；不确定时明确说明。
 5. 保持简洁，优先用 3-6 条要点。
+6. 你只能解释、诊断和给出建议，不能声称已经修改 DataContract、Header、项目配置或工作区文件。
 ${workspaceSummary}
 [可用知识模块]
 ${knowledge}

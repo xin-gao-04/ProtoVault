@@ -36,6 +36,7 @@ import type {
   GeneratedClientLibraryProjectReport,
   GatewayGenerationPreview,
   ClientLibraryGenerationPreview,
+  ClientLibraryMockValidationReport,
   GitBranchInfo,
   GitCheckoutBranchInput,
   GitCommitInput,
@@ -134,6 +135,7 @@ export interface ProtoVaultDesktopApi {
   deleteClientLibraryProfile(input: DeleteClientLibraryProfileInput): Promise<WorkspaceView>;
   previewClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryGenerationPreview>;
   generateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<GeneratedClientLibraryProjectReport>;
+  validateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryMockValidationReport>;
   createNetworkFlowView(input: CreateNetworkFlowViewInput): Promise<WorkspaceView>;
   updateNetworkFlowView(input: UpdateNetworkFlowViewInput): Promise<WorkspaceView>;
   deleteNetworkFlowView(input: DeleteNetworkFlowViewInput): Promise<WorkspaceView>;
@@ -222,6 +224,7 @@ contextBridge.exposeInMainWorld("protoVault", {
   deleteClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:delete-profile", input),
   previewClientLibraryProject: (input) => ipcRenderer.invoke("client-library:preview-project", input),
   generateClientLibraryProject: (input) => ipcRenderer.invoke("client-library:generate-project", input),
+  validateClientLibraryProject: (input) => ipcRenderer.invoke("client-library:validate-mock", input),
   createNetworkFlowView: (input) => ipcRenderer.invoke("network:create-flow-view", input),
   updateNetworkFlowView: (input) => ipcRenderer.invoke("network:update-flow-view", input),
   deleteNetworkFlowView: (input) => ipcRenderer.invoke("network:delete-flow-view", input),

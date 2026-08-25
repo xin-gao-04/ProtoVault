@@ -20,6 +20,7 @@ import {
   writeJosimGatewayGeneration
 } from "./josim-generator";
 import { createClientLibraryGenerationPreview } from "./c-client-library-generator";
+import { validateGeneratedClientLibraryWithMock } from "./client-library-validator";
 import { WorkspaceIndex } from "./workspace-index";
 import type {
   AddFieldInput,
@@ -57,6 +58,7 @@ import type {
   GeneratedClientLibraryProjectReport,
   GatewayGenerationPreview,
   ClientLibraryGenerationPreview,
+  ClientLibraryMockValidationReport,
   GatewayMode,
   GatewayTopicDirection,
   ClientTransportKind,
@@ -5038,6 +5040,10 @@ function protocolBindingFromInput(input: CreateProtocolBindingInput | UpdateProt
   };
 }
 
+function dataContractSemanticKey(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
 function topicFromInput(input: CreateTopicInput | UpdateTopicInput, id: string, network: WorkspaceNetworkMapView, workspace: WorkspaceView): WorkspaceTopicView {
   const name = cleanRequiredText(input.name, "DataContract 名称");
   const topicPath = cleanRequiredText(input.topicPath, "Topic 路径");
@@ -5051,6 +5057,14 @@ function topicFromInput(input: CreateTopicInput | UpdateTopicInput, id: string, 
   const status = input.status ?? "draft";
   const compatibility = input.compatibility ?? "exact";
   const semanticName = cleanRequiredText(input.semanticName ?? name, "DataContract 语义名称");
+  const semanticKey = dataContractSemanticKey(semanticName);
+  const duplicateSemanticContract = network.topics.find((topic) => topic.id !== id
+    && topic.status !== "deprecated"
+    && topic.typeId === type.id
+    && dataContractSemanticKey(topic.semanticName) === semanticKey);
+  if (duplicateSemanticContract && input.supersedesContractId !== duplicateSemanticContract.id) {
+    throw new Error(`数据结构已绑定同语义 DataContract：${duplicateSemanticContract.name} v${duplicateSemanticContract.contractVersion}。请复用现有契约、基于它创建新版本，或明确使用不同的语义名称。`);
+  }
   const contractVersion = cleanRequiredText(input.contractVersion ?? "0.1.0", "DataContract 版本");
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(contractVersion)) throw new Error("DataContract 版本必须使用 SemVer，例如 1.2.0 或 2.0.0-rc.1。");
   if (!DATA_CONTRACT_STATUSES.has(status)) throw new Error("未知的 DataContract 状态。");
@@ -5415,6 +5429,14 @@ export async function previewClientLibraryProject(input: GenerateClientLibraryPr
 
 export async function generateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<GeneratedClientLibraryProjectReport> {
   return writeJosimGatewayGeneration(await previewClientLibraryProject(input));
+}
+
+export async function validateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryMockValidationReport> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const profile = workspace.network.clientLibraryProfiles.find((item) => item.id === input.profileId);
+  if (!profile) throw new Error("未找到要验收的 Client Library Profile。");
+  return validateGeneratedClientLibraryWithMock(workspace, profile);
 }
 
 export async function previewJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GatewayGenerationPreview> {

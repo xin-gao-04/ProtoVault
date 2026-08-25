@@ -9,7 +9,7 @@ ProtoVault is a Windows-first desktop workbench for managing C++ data protocol a
 
 It is not a plain header editor. ProtoVault scans C++ headers, builds a protocol IR, lets you inspect and edit structs/enums/fields, analyzes ABI layout, synchronizes comments and source changes, generates reports, tracks semantic changes with Git baselines, and models protocol traffic on a network data-flow canvas.
 
-> Current state: `v0.2.2` dependency-path hardening preview. The Windows package includes Git and Clang, while protocol identities and Header IR caches persist in a workspace-local SQLite index. Code signing, auto update, and full C++ parser-service extraction remain on the roadmap.
+> Current state: `v0.2.2` protocol-governance preview. The primary workflow is DataContract-first: project publish/subscribe selections derive the network topology, and generated C client libraries are accepted only after the built-in Mock configure/build/test regression passes. The Windows package includes Git and Clang; code signing, auto update, and full C++ parser-service extraction remain on the roadmap.
 
 ## Screenshots
 
@@ -57,11 +57,11 @@ ProtoVault turns C++ headers into a structured, inspectable, versioned protocol 
 - Protocol Lint, Markdown documentation, and semantic Diff reports.
 - Obsidian-inspired layout, themes, tree search, tabs, split panes, app-level modal dialogs, and viewport-aware automatic layout adaptation.
 - Protocol relationship graph for header/type dependencies.
-- Read-only project topology derived automatically from C Client/JOSim Profile publish/subscribe selections, with flow, bandwidth, orphan-contract, and transport-bridge diagnostics.
+- Read-only project topology derived automatically from C Client/JOSim Profile publish/subscribe selections, with searchable project/stage filters and non-blocking integrity warnings.
 - Ontology-backed DataContract workspace for governing semantic identity, SemVer, lifecycle, owner, Struct binding, Topic, time/unit semantics, publication period, cache TTL, and immutable version evolution.
-- C client-library generation with typed `set_*`/`get_*` cache APIs, background periodic publishing, ZeroMQ and mock transport adapters, plus the existing multi-Topic JOSim Gateway generator.
+- C client-library generation with typed `set_*`/`get_*` cache APIs, background periodic publishing, ZeroMQ and mock transport adapters, plus one-click CMake configure/build/CTest Mock acceptance.
 - Source Control view for Git status, staging, commit, branch/tag context, commit graph, and file-level diffs.
-- Local AI help assistant with bounded project context, Ollama and OpenAI-compatible runtime adapters, model metadata, timeout/fallback handling, and inference metrics.
+- Local AI help assistant with bounded project context, Ollama and OpenAI-compatible runtime adapters, three-stage runtime diagnostics, timeout/fallback handling, and an enforced explain-only product boundary.
 - Windows installer and portable package via electron-builder.
 
 ## Supported C++ header scope

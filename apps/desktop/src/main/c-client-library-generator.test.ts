@@ -61,6 +61,46 @@ afterEach(async () => {
 });
 
 describe("C client library generator", () => {
+  it("prevents accidental duplicate semantic contracts while allowing an explicit new version", async () => {
+    const root = await fixture();
+    let workspace = await scanWorkspace(root);
+    const type = workspace.types.find((item) => item.qualifiedName === "demo::Telemetry")!;
+    workspace = await createTopic({
+      workspaceRoot: root,
+      name: "Telemetry State",
+      semanticName: "telemetry_state",
+      topicPath: "telemetry/state",
+      typeId: type.id,
+      contractVersion: "1.0.0"
+    });
+    const current = workspace.network.topics[0];
+
+    await expect(createTopic({
+      workspaceRoot: root,
+      name: "Telemetry Duplicate",
+      semanticName: "Telemetry-State",
+      topicPath: "telemetry/duplicate",
+      typeId: type.id,
+      contractVersion: "1.0.0"
+    })).rejects.toThrow("数据结构已绑定同语义 DataContract");
+
+    workspace = await createTopic({
+      workspaceRoot: root,
+      name: "Telemetry State v1.1",
+      semanticName: "telemetry_state",
+      topicPath: "telemetry/state/v1_1",
+      typeId: type.id,
+      contractVersion: "1.1.0",
+      supersedesContractId: current.id
+    });
+    expect(workspace.network.topics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ contractVersion: "1.1.0", supersedesContractId: current.id })
+    ]));
+
+    workspace = await createTopic({ workspaceRoot: root, name: "平台状态", semanticName: "平台状态", topicPath: "telemetry/platform-state", typeId: type.id });
+    await expect(createTopic({ workspaceRoot: root, name: "平台指令", semanticName: "平台指令", topicPath: "telemetry/platform-command", typeId: type.id })).resolves.toBeDefined();
+  });
+
   it("generates a transport-neutral typed cache library with a ZMQ adapter", async () => {
     const root = await fixture();
     let workspace = await scanWorkspace(root);
