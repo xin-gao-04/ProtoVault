@@ -3,6 +3,9 @@ import type { AssistantAskInput, AssistantAskResponse, AssistantRuntimeStatus } 
 import type {
   AddFieldInput,
   AddEnumValueInput,
+  ConvertWorkspaceHeadersToUtf8Input,
+  CreateGatewayProfileInput,
+  CreateClientLibraryProfileInput,
   CreateBaselineTagInput,
   CreateEnumInput,
   CreateHeaderInput,
@@ -10,19 +13,30 @@ import type {
   CreateNetworkNodeInput,
   CreateNetworkFlowViewInput,
   CreateProtocolBindingInput,
+  CreateTopicInput,
   CreateStructInput,
   DeleteEnumInput,
   DeleteEnumValueInput,
+  DeleteGatewayProfileInput,
+  DeleteClientLibraryProfileInput,
   DeleteFieldInput,
   DeleteHeaderInput,
   DeleteNetworkLinkInput,
   DeleteNetworkNodeInput,
   DeleteNetworkFlowViewInput,
   DeleteProtocolBindingInput,
+  DeleteTopicInput,
   DeleteStructInput,
   GenerateDocumentInput,
+  GenerateJosimGatewayProjectInput,
+  GenerateClientLibraryProjectInput,
   GenerateNetworkReportInput,
   GeneratedDocumentReport,
+  GeneratedGatewayProjectReport,
+  GeneratedClientLibraryProjectReport,
+  GatewayGenerationPreview,
+  ClientLibraryGenerationPreview,
+  ClientLibraryMockValidationReport,
   GitBranchInfo,
   GitCheckoutBranchInput,
   GitCommitInput,
@@ -36,24 +50,32 @@ import type {
   GitTagInfo,
   GitWorkspaceInput,
   GitWorkspaceStatus,
+  PasteFieldsInput,
   RenameEnumInput,
   RenameHeaderInput,
   RenameStructInput,
+  ReorderFieldsInput,
+  ReorderStructsInput,
   ProtocolBaselineSummary,
   SemanticDiffReport,
   UpdateNetworkLinkInput,
+  UpdateGatewayProfileInput,
+  UpdateClientLibraryProfileInput,
   UpdateNetworkNodeInput,
   UpdateNetworkFlowViewInput,
   UpdateProtocolBindingInput,
+  UpdateTopicInput,
   UpdateDataFlowInput,
   UpdateEnumValueInput,
   UpdateFieldInput,
   UpdateHeaderContentInput,
   UpdateHeaderIncludesInput,
   UpdateNoteInput,
+  UpdateWorkspaceIncludePathsInput,
   WorkspaceExternalChange,
   WorkspaceScanProgress,
   WorkspaceLintReport,
+  WorkspaceEncodingConversionResult,
   WorkspaceView
 } from "../shared/workspace";
 
@@ -63,6 +85,9 @@ export interface ProtoVaultDesktopApi {
   openWorkspace(): Promise<WorkspaceView | null>;
   scanWorkspace(workspaceRoot: string): Promise<WorkspaceView>;
   restoreLastWorkspace(): Promise<WorkspaceView | null>;
+  pickIncludePath(workspaceRoot: string): Promise<string | null>;
+  updateWorkspaceIncludePaths(input: UpdateWorkspaceIncludePathsInput): Promise<WorkspaceView>;
+  convertWorkspaceHeadersToUtf8(input: ConvertWorkspaceHeadersToUtf8Input): Promise<WorkspaceEncodingConversionResult>;
   openFileLocation(input: { workspaceRoot: string; filePath: string }): Promise<boolean>;
   onScanProgress(listener: (progress: WorkspaceScanProgress) => void): () => void;
   onExternalChange(listener: (change: WorkspaceExternalChange) => void): () => void;
@@ -78,6 +103,9 @@ export interface ProtoVaultDesktopApi {
   renameEnum(input: RenameEnumInput): Promise<WorkspaceView>;
   deleteEnum(input: DeleteEnumInput): Promise<WorkspaceView>;
   addField(input: AddFieldInput): Promise<WorkspaceView>;
+  pasteFields(input: PasteFieldsInput): Promise<WorkspaceView>;
+  reorderFields(input: ReorderFieldsInput): Promise<WorkspaceView>;
+  reorderStructs(input: ReorderStructsInput): Promise<WorkspaceView>;
   updateField(input: UpdateFieldInput): Promise<WorkspaceView>;
   deleteField(input: DeleteFieldInput): Promise<WorkspaceView>;
   addEnumValue(input: AddEnumValueInput): Promise<WorkspaceView>;
@@ -94,6 +122,20 @@ export interface ProtoVaultDesktopApi {
   createProtocolBinding(input: CreateProtocolBindingInput): Promise<WorkspaceView>;
   updateProtocolBinding(input: UpdateProtocolBindingInput): Promise<WorkspaceView>;
   deleteProtocolBinding(input: DeleteProtocolBindingInput): Promise<WorkspaceView>;
+  createTopic(input: CreateTopicInput): Promise<WorkspaceView>;
+  updateTopic(input: UpdateTopicInput): Promise<WorkspaceView>;
+  deleteTopic(input: DeleteTopicInput): Promise<WorkspaceView>;
+  createGatewayProfile(input: CreateGatewayProfileInput): Promise<WorkspaceView>;
+  updateGatewayProfile(input: UpdateGatewayProfileInput): Promise<WorkspaceView>;
+  deleteGatewayProfile(input: DeleteGatewayProfileInput): Promise<WorkspaceView>;
+  previewJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GatewayGenerationPreview>;
+  generateJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GeneratedGatewayProjectReport>;
+  createClientLibraryProfile(input: CreateClientLibraryProfileInput): Promise<WorkspaceView>;
+  updateClientLibraryProfile(input: UpdateClientLibraryProfileInput): Promise<WorkspaceView>;
+  deleteClientLibraryProfile(input: DeleteClientLibraryProfileInput): Promise<WorkspaceView>;
+  previewClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryGenerationPreview>;
+  generateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<GeneratedClientLibraryProjectReport>;
+  validateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryMockValidationReport>;
   createNetworkFlowView(input: CreateNetworkFlowViewInput): Promise<WorkspaceView>;
   updateNetworkFlowView(input: UpdateNetworkFlowViewInput): Promise<WorkspaceView>;
   deleteNetworkFlowView(input: DeleteNetworkFlowViewInput): Promise<WorkspaceView>;
@@ -124,6 +166,9 @@ contextBridge.exposeInMainWorld("protoVault", {
   openWorkspace: () => ipcRenderer.invoke("workspace:open"),
   scanWorkspace: (workspaceRoot) => ipcRenderer.invoke("workspace:scan", workspaceRoot),
   restoreLastWorkspace: () => ipcRenderer.invoke("workspace:restore-last"),
+  pickIncludePath: (workspaceRoot) => ipcRenderer.invoke("workspace:pick-include-path", workspaceRoot),
+  updateWorkspaceIncludePaths: (input) => ipcRenderer.invoke("workspace:update-include-paths", input),
+  convertWorkspaceHeadersToUtf8: (input) => ipcRenderer.invoke("workspace:convert-headers-utf8", input),
   openFileLocation: (input) => ipcRenderer.invoke("workspace:open-file-location", input),
   onScanProgress: (listener) => {
     const wrapped = (_event: IpcRendererEvent, progress: WorkspaceScanProgress): void => listener(progress);
@@ -147,6 +192,9 @@ contextBridge.exposeInMainWorld("protoVault", {
   renameEnum: (input) => ipcRenderer.invoke("protocol:rename-enum", input),
   deleteEnum: (input) => ipcRenderer.invoke("protocol:delete-enum", input),
   addField: (input) => ipcRenderer.invoke("protocol:add-field", input),
+  pasteFields: (input) => ipcRenderer.invoke("protocol:paste-fields", input),
+  reorderFields: (input) => ipcRenderer.invoke("protocol:reorder-fields", input),
+  reorderStructs: (input) => ipcRenderer.invoke("protocol:reorder-structs", input),
   updateField: (input) => ipcRenderer.invoke("protocol:update-field", input),
   deleteField: (input) => ipcRenderer.invoke("protocol:delete-field", input),
   addEnumValue: (input) => ipcRenderer.invoke("protocol:add-enum-value", input),
@@ -163,6 +211,20 @@ contextBridge.exposeInMainWorld("protoVault", {
   createProtocolBinding: (input) => ipcRenderer.invoke("network:create-binding", input),
   updateProtocolBinding: (input) => ipcRenderer.invoke("network:update-binding", input),
   deleteProtocolBinding: (input) => ipcRenderer.invoke("network:delete-binding", input),
+  createTopic: (input) => ipcRenderer.invoke("network:create-topic", input),
+  updateTopic: (input) => ipcRenderer.invoke("network:update-topic", input),
+  deleteTopic: (input) => ipcRenderer.invoke("network:delete-topic", input),
+  createGatewayProfile: (input) => ipcRenderer.invoke("josim:create-profile", input),
+  updateGatewayProfile: (input) => ipcRenderer.invoke("josim:update-profile", input),
+  deleteGatewayProfile: (input) => ipcRenderer.invoke("josim:delete-profile", input),
+  previewJosimGatewayProject: (input) => ipcRenderer.invoke("josim:preview-project", input),
+  generateJosimGatewayProject: (input) => ipcRenderer.invoke("josim:generate-project", input),
+  createClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:create-profile", input),
+  updateClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:update-profile", input),
+  deleteClientLibraryProfile: (input) => ipcRenderer.invoke("client-library:delete-profile", input),
+  previewClientLibraryProject: (input) => ipcRenderer.invoke("client-library:preview-project", input),
+  generateClientLibraryProject: (input) => ipcRenderer.invoke("client-library:generate-project", input),
+  validateClientLibraryProject: (input) => ipcRenderer.invoke("client-library:validate-mock", input),
   createNetworkFlowView: (input) => ipcRenderer.invoke("network:create-flow-view", input),
   updateNetworkFlowView: (input) => ipcRenderer.invoke("network:update-flow-view", input),
   deleteNetworkFlowView: (input) => ipcRenderer.invoke("network:delete-flow-view", input),

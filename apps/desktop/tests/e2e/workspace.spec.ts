@@ -9,8 +9,10 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
   const desktopRoot = resolve(import.meta.dirname, "../..");
   const fixtureRoot = resolve(desktopRoot, "../../fixtures");
   const geometryHeader = resolve(fixtureRoot, "radar-workspace/headers/common/geometry.hpp");
+  const trackHeader = resolve(fixtureRoot, "radar-workspace/headers/radar/track.hpp");
   const networkConfig = resolve(fixtureRoot, ".protocol/network/network.json");
   const originalGeometryHeader = await readFile(geometryHeader, "utf8");
+  const originalTrackHeader = await readFile(trackHeader, "utf8");
   const originalNetworkConfig = await readFile(networkConfig, "utf8").catch(() => null);
   const appDataRoot = await mkdtemp(resolve(tmpdir(), "protovault-e2e-workspace-appdata-"));
   const application = await electron.launch({
@@ -28,10 +30,17 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
   try {
     const page = await application.firstWindow();
     await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ width: 1366, height: 768 });
     await expect(page.getByRole("heading", { name: "ProtoVault" })).toBeVisible({ timeout: 15_000 });
 
     await page.getByRole("button", { name: "加载示例项目" }).click();
     await expect(page.getByRole("button", { name: "新增数据结构" })).toBeEnabled({ timeout: 20_000 });
+    await page.getByRole("button", { name: "工作区设置" }).click();
+    const workspaceSettings = page.getByRole("dialog", { name: "工作区设置" });
+    await expect(workspaceSettings.getByText("补充依赖路径", { exact: true })).toBeVisible();
+    await expect(workspaceSettings.getByRole("textbox", { name: "补充依赖路径" })).toBeVisible();
+    await expect(workspaceSettings).toContainText("仅用于解析 Header 的 -I");
+    await workspaceSettings.getByRole("button", { name: "关闭设置" }).click();
     await expect(page.getByRole("button", { name: "新增枚举" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "新建 Header 文件" })).toBeEnabled();
     await page.getByRole("button", { name: "Lint", exact: true }).click();
@@ -49,8 +58,12 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const network = page.getByRole("region", { name: "协议网络地图" });
     await expect(network).toBeVisible();
     await expect(page.getByRole("heading", { name: "网络摘要" })).toBeVisible();
-    await expect(network.getByRole("heading", { name: "网络事实层" })).toBeVisible();
+    await expect(network.getByRole("heading", { name: "项目订阅发布拓扑" })).toBeVisible();
+    await expect(network).toContainText("这里不再维护节点、链路和协议绑定");
+    await expect(network.getByRole("button", { name: "打开项目配置" })).toBeVisible();
+    await expect(network.getByRole("heading", { name: "拓扑完整性" })).toBeVisible();
 
+    if (process.env.PROTOVAULT_LEGACY_NETWORK_E2E === "1") {
     await network.getByLabel("名称").fill("E2E RadarModel");
     await network.getByLabel("类型").selectOption({ label: "模型节点" });
     await network.getByLabel("主机").fill("sim-host-e2e");
@@ -63,6 +76,11 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await network.getByRole("button", { name: "添加节点" }).click();
     await expect(page.getByText("已创建网络节点：E2E TrackService")).toBeVisible();
 
+    await network.getByLabel("名称").fill("E2E Recorder");
+    await network.getByLabel("类型").selectOption({ label: "记录/存储" });
+    await network.getByRole("button", { name: "添加节点" }).click();
+    await expect(page.getByText("已创建网络节点：E2E Recorder")).toBeVisible();
+
     await network.getByRole("button", { name: "链路" }).click();
     await network.getByLabel("名称").fill("E2E DDS Link");
     await network.getByLabel("源节点").selectOption({ label: "E2E RadarModel" });
@@ -72,6 +90,14 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await network.getByRole("button", { name: "添加链路" }).click();
     await expect(page.getByText("已创建通信链路：E2E DDS Link")).toBeVisible();
     await expect(network.getByRole("row", { name: /E2E DDS Link/ })).toBeVisible();
+
+    await network.getByLabel("名称").fill("E2E Archive Link");
+    await network.getByLabel("源节点").selectOption({ label: "E2E RadarModel" });
+    await network.getByLabel("目标节点").selectOption({ label: "E2E Recorder" });
+    await network.getByLabel("传输").selectOption({ label: "MQ" });
+    await network.getByLabel("Endpoint").fill("E2E/RadarArchive");
+    await network.getByRole("button", { name: "添加链路" }).click();
+    await expect(page.getByText("已创建通信链路：E2E Archive Link")).toBeVisible();
 
     await network.getByRole("button", { name: "协议绑定" }).click();
     await network.getByLabel("名称").fill("E2E RadarTrack@20Hz");
@@ -105,6 +131,13 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(flowCanvas).toContainText("E2E RadarModel");
     await expect(flowCanvas).toContainText("E2E TrackService");
     await expect(flowCanvas).toContainText("demo::radar::RadarTrack");
+    await flowCanvas.getByLabel("数据流画布视图").selectOption({ label: "全量网络" });
+    await expect(flowCanvas.getByRole("heading", { name: "全量网络" })).toBeVisible();
+    await expect(flowCanvas.getByRole("button", { name: "生产节点 E2E RadarModel", exact: true })).toHaveCount(1);
+    await expect(flowCanvas.getByRole("button", { name: "生产节点 E2E RadarModel", exact: true })).toContainText("发往 2 个节点");
+    await expect(flowCanvas.getByRole("button", { name: "消费节点 E2E TrackService", exact: true })).toHaveCount(1);
+    await expect(flowCanvas.getByRole("button", { name: "消费节点 E2E Recorder", exact: true })).toHaveCount(1);
+    await expect(flowCanvas.locator(".flow-canvas-edge")).toHaveCount(2);
     await network.getByRole("button", { name: "协议绑定" }).click();
     const bindingRow = network.getByRole("row", { name: /E2E RadarTrack@20Hz/ });
     await bindingRow.getByRole("button", { name: "删除" }).click();
@@ -119,6 +152,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await network.getByLabel("频率 Hz").fill("15");
     await network.getByRole("button", { name: "添加绑定" }).click();
     await expect(page.getByText("已创建协议绑定：E2E RadarTrack@15Hz")).toBeVisible();
+    }
 
     await page.getByRole("button", { name: "关系图谱" }).click();
     const graph = page.getByRole("region", { name: "协议关系图谱" });
@@ -150,7 +184,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(manual).toContainText("延迟预算");
     await expect(manual).toContainText("Alt");
     await expect(manual).toContainText("Ollama");
-    await expect(manual.getByLabel("Ollama 模型")).toBeVisible();
+    await expect(manual.getByLabel("本地 AI 模型")).toBeVisible();
     await page.keyboard.press("Alt+ArrowLeft");
     await expect(page.getByRole("button", { name: "切换到 RadarTrack" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "内存布局" })).toBeVisible();
@@ -274,7 +308,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(page.getByRole("heading", { name: "基础支持类型" })).toBeVisible();
     await page.locator(".field-type-menu button", { hasText: "std::uint16_t" }).click();
     await expect(editor.getByRole("textbox", { name: "新增字段类型", exact: true })).toHaveValue("std::uint16_t");
-    await editor.getByRole("textbox", { name: "新增字段类型", exact: true }).fill("int");
+    await editor.getByRole("textbox", { name: "新增字段类型", exact: true }).fill("std::vector<int>");
     await editor.locator("tr.draft-row").getByRole("button", { name: "保存" }).click();
     await expect(page.getByText("字段类型不在支持范围内")).toBeVisible();
     await editor.locator("tr.draft-row").getByRole("button", { name: "取消" }).click();
@@ -302,7 +336,8 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     await expect(page.getByRole("button", { name: "保存修改" })).toBeVisible();
     await expect(page.getByRole("button", { name: "删除字段" })).toBeVisible();
     await actionPanel.getByRole("button", { name: "关闭", exact: true }).click();
-    await expect(page.getByText("没有扫描问题")).toBeVisible();
+    await expect(page.getByText("扫描 0 · 契约 0 · 拓扑 1")).toBeVisible();
+    await expect(page.getByText(/尚未创建项目配置；网络拓扑将在项目选择发布\/订阅 DataContract 后自动出现/)).toBeVisible();
     await expect(page.getByText("__vcrt_va_list_is_reference")).toHaveCount(0);
 
     await page.getByRole("button", { name: "折叠类型 demo::radar::RadarTrack", exact: true }).click();
@@ -344,7 +379,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const leftBox = await leftResizer.boundingBox();
     if (!leftBox) throw new Error("Missing left resize handle");
     const leftStartX = leftBox.x + leftBox.width / 2;
-    const leftDelta = navigatorWidthBefore >= 500 ? -70 : 70;
+    const leftDelta = navigatorWidthBefore > 300 ? -70 : 70;
     await page.mouse.move(leftStartX, leftBox.y + 40);
     await page.mouse.down();
     await page.mouse.move(leftStartX + leftDelta, leftBox.y + 40);
@@ -358,7 +393,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const rightBox = await rightResizer.boundingBox();
     if (!rightBox) throw new Error("Missing right resize handle");
     const rightStartX = rightBox.x + rightBox.width / 2;
-    const rightDelta = inspectorWidthBefore >= 400 ? 60 : -60;
+    const rightDelta = inspectorWidthBefore > 240 ? 60 : -60;
     await page.mouse.move(rightStartX, rightBox.y + 40);
     await page.mouse.down();
     await page.mouse.move(rightStartX + rightDelta, rightBox.y + 40);
@@ -419,7 +454,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const editorBox = await editor.boundingBox();
     if (!editorBox) throw new Error("Missing editor box");
     await page.mouse.click(editorBox.x + 20, editorBox.y + editorBox.height - 20);
-    modal = page.getByRole("dialog", { name: "保存当前行？" });
+    let modal = page.getByRole("dialog", { name: "保存当前行？" });
     await expect(modal).toContainText("当前行存在未保存的结构化更改");
     await modal.getByRole("button", { name: "保存当前行" }).click();
     await expect(page.getByText("已保存枚举项：ECEF")).toBeVisible();
@@ -428,8 +463,6 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
     const noteText = `测试坐标系枚举项注释 CtrlS ${Date.now()}`;
     await ecefRow.getByRole("textbox", { name: "ECEF 枚举项注释" }).fill(noteText);
     await expect(tabStrip.getByRole("button", { name: /CoordinateFrame 未保存/ })).toBeVisible();
-    await page.keyboard.press("Control+S");
-    await expect(page.getByText("已保存枚举项：ECEF")).toBeVisible();
     await page.keyboard.press("Control+S");
     await expect(page.getByText("注释已同步到 Header 和 .protocol/meta/metadata.json")).toBeVisible();
     await expect(tabStrip.getByRole("button", { name: /^(预览|切换到) CoordinateFrame$/ })).toBeVisible();
@@ -463,6 +496,7 @@ test("opens the sample workspace and navigates headers and protocol types", asyn
       }
     }
     await writeFile(geometryHeader, originalGeometryHeader, "utf8");
+    await writeFile(trackHeader, originalTrackHeader, "utf8");
     if (originalNetworkConfig === null) {
       await rm(resolve(fixtureRoot, ".protocol/network"), { recursive: true, force: true });
     } else {

@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/xin-gao-04/ProtoVault/actions/workflows/ci.yml/badge.svg)](https://github.com/xin-gao-04/ProtoVault/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-4d8dff)
-![Version](https://img.shields.io/badge/version-0.2.1-8b5cf6)
+![Version](https://img.shields.io/badge/version-0.2.2-8b5cf6)
 ![Status](https://img.shields.io/badge/status-MVP%20preview-f59e0b)
 
 ProtoVault is a Windows-first desktop workbench for managing C++ data protocol assets.
 
 It is not a plain header editor. ProtoVault scans C++ headers, builds a protocol IR, lets you inspect and edit structs/enums/fields, analyzes ABI layout, synchronizes comments and source changes, generates reports, tracks semantic changes with Git baselines, and models protocol traffic on a network data-flow canvas.
 
-> Current state: `v0.2.1` parser-hardening preview. The Windows package includes Git and Clang, while protocol identities and Header IR caches persist in a workspace-local SQLite index. Code signing, auto update, and full C++ parser-service extraction remain on the roadmap.
+> Current state: `v0.2.2` protocol-governance preview. The primary workflow is DataContract-first: project publish/subscribe selections derive the network topology, and generated C client libraries are accepted only after the built-in Mock configure/build/test regression passes. The Windows package includes Git and Clang; code signing, auto update, and full C++ parser-service extraction remain on the roadmap.
 
 ## Screenshots
 
@@ -47,6 +47,7 @@ ProtoVault turns C++ headers into a structured, inspectable, versioned protocol 
 ## Feature overview
 
 - Workspace opening and recursive header discovery, including empty directories.
+- Workspace-scoped additional include paths for external Header dependencies; they are persisted locally and passed to Clang as `-I` without importing third-party directories into the protocol tree.
 - C++ header scanning through Clang AST.
 - Protocol IR for files, namespaces, structs, enums, fields, type refs, layout, metadata, diagnostics, snapshots/baselines, and semantic changes.
 - Struct/enum/field CRUD from the tree, context menu, F2, and editable tables.
@@ -54,11 +55,13 @@ ProtoVault turns C++ headers into a structured, inspectable, versioned protocol 
 - Field and type comments synchronized back to header source.
 - ABI layout summary: size, alignment, offset, padding, pack, enum underlying type.
 - Protocol Lint, Markdown documentation, and semantic Diff reports.
-- Obsidian-inspired layout, themes, tree search, tabs, split panes, and app-level modal dialogs.
+- Obsidian-inspired layout, themes, tree search, tabs, split panes, app-level modal dialogs, and viewport-aware automatic layout adaptation.
 - Protocol relationship graph for header/type dependencies.
-- Network map for nodes, links, protocol bindings, FlowView filters, and data-flow reports.
+- Read-only project topology derived automatically from C Client/JOSim Profile publish/subscribe selections, with searchable project/stage filters and non-blocking integrity warnings.
+- Ontology-backed DataContract workspace for governing semantic identity, SemVer, lifecycle, owner, Struct binding, Topic, time/unit semantics, publication period, cache TTL, and immutable version evolution.
+- C client-library generation with typed `set_*`/`get_*` cache APIs, background periodic publishing, ZeroMQ and mock transport adapters, plus one-click CMake configure/build/CTest Mock acceptance.
 - Source Control view for Git status, staging, commit, branch/tag context, commit graph, and file-level diffs.
-- Local AI help assistant backed by modular project knowledge and optional Ollama models.
+- Local AI help assistant with bounded project context, Ollama and OpenAI-compatible runtime adapters, three-stage runtime diagnostics, timeout/fallback handling, and an enforced explain-only product boundary.
 - Windows installer and portable package via electron-builder.
 
 ## Supported C++ header scope
@@ -97,7 +100,7 @@ For running the packaged Windows app:
 
 - Windows 10/11
 - No separate Git or LLVM/Clang installation is required. The Windows installer bundles the Git and Clang toolchain used by ProtoVault.
-- Ollama is optional and only needed for the local AI assistant.
+- A local AI runtime is optional. Ollama works by default; llama.cpp, Foundry Local, or another service can be connected through an OpenAI-compatible endpoint.
 
 For development and building the installer:
 
@@ -123,6 +126,12 @@ pnpm dev
 
 In the app, click **加载示例项目** to load the bundled sample workspace.
 
+The workbench adapts automatically to the available window size. Wide and standard windows retain all three panes; compact windows keep the protocol tree and automatically hide the read-only Inspector; narrow windows prioritize the editor and automatically hide both side panes. The edge arrows can temporarily reopen an automatically hidden pane, while the user's normal collapse and width preferences remain persisted. Short windows reduce toolbar and dock density, and each long pane keeps its own scrollbar instead of expanding the whole application.
+
+DataContract/code-generation workflow: open **Topic 工程** before the network map, or right-click a Struct and choose **创建 Topic 契约…**. The simplified editor guides the contract through draft, review and approval. Projects then select each approved DataContract as publish, receive or both; the network map is generated from those selections and is no longer edited separately. Use **项目生成** for a JOSim Gateway or **C 客户端库** for a transport-neutral C library. See [项目驱动拓扑与 AFSIM 示例设计](doc/项目驱动拓扑与AFSIM示例设计.md) and [本体化 DataContract 与 C 客户端生成设计](doc/本体化DataContract与C客户端生成设计.md).
+
+Local AI defaults to Ollama at `http://127.0.0.1:11434`. To use an OpenAI-compatible local service, set `PROTOVAULT_LOCAL_AI_PROVIDER=openai-compatible` and `PROTOVAULT_LOCAL_AI_ENDPOINT=http://127.0.0.1:8080`; the adapter uses `/v1/models` and `/v1/chat/completions`. See [端侧 AI 集成与离线部署设计](doc/端侧AI集成与离线部署设计.md) for the complete runtime, security, benchmark, and air-gapped deployment design.
+
 ### Build the Windows installer
 
 ```powershell
@@ -133,8 +142,8 @@ The installer build runs `scripts/prepare-bundled-tools.ps1` and copies a local 
 
 Generated artifacts:
 
-- `apps/desktop/release/ProtoVault-0.2.1-Setup-x64.exe`
-- `apps/desktop/release/ProtoVault-0.2.1-Portable-x64.exe`
+- `apps/desktop/release/ProtoVault-0.2.2-Setup-x64.exe`
+- `apps/desktop/release/ProtoVault-0.2.2-Portable-x64.exe`
 
 Release binaries are intentionally ignored by Git. Upload them through GitHub Releases or another distribution channel.
 

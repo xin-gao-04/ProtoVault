@@ -18,9 +18,10 @@ enum class FaultDomain : std::uint8_t {
   Storage = 3,
 };
 
+/// @brief 错误码
 struct FaultCode {
-  std::uint16_t domain;
-  std::uint16_t code;
+  std::uint16_t domain; // 范围
+  std::uint16_t code; // 错误码
 };
 
 struct FaultEvent {

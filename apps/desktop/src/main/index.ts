@@ -9,23 +9,32 @@ import type {
   AddFieldInput,
   AddEnumValueInput,
   CreateBaselineTagInput,
+  ConvertWorkspaceHeadersToUtf8Input,
+  CreateGatewayProfileInput,
+  CreateClientLibraryProfileInput,
   CreateEnumInput,
   CreateHeaderInput,
   CreateNetworkLinkInput,
   CreateNetworkFlowViewInput,
   CreateNetworkNodeInput,
   CreateProtocolBindingInput,
+  CreateTopicInput,
   CreateStructInput,
   DeleteEnumInput,
   DeleteEnumValueInput,
   DeleteFieldInput,
   DeleteHeaderInput,
+  DeleteGatewayProfileInput,
+  DeleteClientLibraryProfileInput,
   DeleteNetworkLinkInput,
   DeleteNetworkFlowViewInput,
   DeleteNetworkNodeInput,
   DeleteProtocolBindingInput,
+  DeleteTopicInput,
   DeleteStructInput,
   GenerateDocumentInput,
+  GenerateJosimGatewayProjectInput,
+  GenerateClientLibraryProjectInput,
   GenerateNetworkReportInput,
   GitCheckoutBranchInput,
   GitCommitInput,
@@ -34,19 +43,26 @@ import type {
   GitPathInput,
   GitSemanticDiffInput,
   GitWorkspaceInput,
+  PasteFieldsInput,
   RenameEnumInput,
   RenameHeaderInput,
   RenameStructInput,
+  ReorderFieldsInput,
+  ReorderStructsInput,
   UpdateNetworkLinkInput,
+  UpdateGatewayProfileInput,
+  UpdateClientLibraryProfileInput,
   UpdateNetworkFlowViewInput,
   UpdateNetworkNodeInput,
   UpdateProtocolBindingInput,
+  UpdateTopicInput,
   UpdateDataFlowInput,
   UpdateEnumValueInput,
   UpdateFieldInput,
   UpdateHeaderContentInput,
   UpdateHeaderIncludesInput,
   UpdateNoteInput,
+  UpdateWorkspaceIncludePathsInput,
   WorkspaceExternalChange,
   WorkspaceScanProgress,
   WorkspaceView
@@ -57,12 +73,16 @@ import {
   addField,
   checkoutGitBranch,
   commitGitWorkspace,
+  convertWorkspaceHeadersToUtf8,
   createNetworkLink,
   createNetworkFlowView,
   createNetworkNode,
+  createGatewayProfile,
+  createClientLibraryProfile,
   createGitBranch,
   createProtocolBaselineTag,
   createProtocolBinding,
+  createTopic,
   createEnum,
   createHeader,
   createStruct,
@@ -73,19 +93,33 @@ import {
   deleteNetworkLink,
   deleteNetworkFlowView,
   deleteNetworkNode,
+  deleteGatewayProfile,
+  deleteClientLibraryProfile,
   deleteProtocolBinding,
+  deleteTopic,
   deleteStruct,
   diffProtocolBaseline,
   generateNetworkReport,
   generateProtocolDocument,
+  generateJosimGatewayProject,
+  generateClientLibraryProject,
   lintWorkspace,
+  pasteFields,
   renameEnum,
   renameHeader,
   renameStruct,
+  reorderFields,
+  reorderStructs,
   updateNetworkLink,
   updateNetworkFlowView,
   updateNetworkNode,
+  updateGatewayProfile,
+  updateClientLibraryProfile,
   updateProtocolBinding,
+  updateTopic,
+  previewJosimGatewayProject,
+  previewClientLibraryProject,
+  validateClientLibraryProject,
   sampleWorkspacePath,
   scanWorkspace,
   updateDataFlow,
@@ -93,6 +127,7 @@ import {
   updateField,
   updateHeaderContent,
   updateHeaderIncludes,
+  updateWorkspaceIncludePaths,
   updateNote,
   getGitStatus,
   getGitFileDiff,
@@ -275,8 +310,8 @@ function createWindow(): void {
   const window = new BrowserWindow({
     width: 1360,
     height: 860,
-    minWidth: 960,
-    minHeight: 640,
+    minWidth: 720,
+    minHeight: 560,
     backgroundColor: "#17191f",
     autoHideMenuBar: true,
     webPreferences: {
@@ -305,6 +340,23 @@ app.whenReady().then(() => {
     return scanAndRemember(result.filePaths[0], event.sender);
   });
   ipcMain.handle("workspace:scan", (event, workspaceRoot: string) => scanAndRemember(workspaceRoot, event.sender));
+  ipcMain.handle("workspace:pick-include-path", async (_event, workspaceRoot: string) => {
+    const result = await dialog.showOpenDialog({
+      defaultPath: workspaceRoot,
+      properties: ["openDirectory"],
+      title: "选择补充 Header 依赖目录"
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+  ipcMain.handle("workspace:update-include-paths", (event, input: UpdateWorkspaceIncludePathsInput) => runWorkspaceMutation(event.sender, input, updateWorkspaceIncludePaths));
+  ipcMain.handle("workspace:convert-headers-utf8", async (event, input: ConvertWorkspaceHeadersToUtf8Input) => {
+    activeWorkspaceScans.get(event.sender.id)?.abort();
+    suppressWorkspaceWatcher(input.workspaceRoot);
+    const result = await convertWorkspaceHeadersToUtf8(input);
+    suppressWorkspaceWatcher(result.workspace.rootPath);
+    rememberWorkspaceState(result.workspace, event.sender);
+    return result;
+  });
   ipcMain.handle("workspace:open-file-location", async (_event, input: { workspaceRoot: string; filePath: string }) => {
     const target = assertPathInsideWorkspace(input.workspaceRoot, input.filePath);
     await shell.showItemInFolder(target);
@@ -333,6 +385,9 @@ app.whenReady().then(() => {
   ipcMain.handle("protocol:rename-enum", (event, input: RenameEnumInput) => runWorkspaceMutation(event.sender, input, renameEnum));
   ipcMain.handle("protocol:delete-enum", (event, input: DeleteEnumInput) => runWorkspaceMutation(event.sender, input, deleteEnum));
   ipcMain.handle("protocol:add-field", (event, input: AddFieldInput) => runWorkspaceMutation(event.sender, input, addField));
+  ipcMain.handle("protocol:paste-fields", (event, input: PasteFieldsInput) => runWorkspaceMutation(event.sender, input, pasteFields));
+  ipcMain.handle("protocol:reorder-fields", (event, input: ReorderFieldsInput) => runWorkspaceMutation(event.sender, input, reorderFields));
+  ipcMain.handle("protocol:reorder-structs", (event, input: ReorderStructsInput) => runWorkspaceMutation(event.sender, input, reorderStructs));
   ipcMain.handle("protocol:update-field", (event, input: UpdateFieldInput) => runWorkspaceMutation(event.sender, input, updateField));
   ipcMain.handle("protocol:delete-field", (event, input: DeleteFieldInput) => runWorkspaceMutation(event.sender, input, deleteField));
   ipcMain.handle("protocol:add-enum-value", (event, input: AddEnumValueInput) => runWorkspaceMutation(event.sender, input, addEnumValue));
@@ -349,6 +404,20 @@ app.whenReady().then(() => {
   ipcMain.handle("network:create-binding", (event, input: CreateProtocolBindingInput) => runWorkspaceMutation(event.sender, input, createProtocolBinding));
   ipcMain.handle("network:update-binding", (event, input: UpdateProtocolBindingInput) => runWorkspaceMutation(event.sender, input, updateProtocolBinding));
   ipcMain.handle("network:delete-binding", (event, input: DeleteProtocolBindingInput) => runWorkspaceMutation(event.sender, input, deleteProtocolBinding));
+  ipcMain.handle("network:create-topic", (event, input: CreateTopicInput) => runWorkspaceMutation(event.sender, input, createTopic));
+  ipcMain.handle("network:update-topic", (event, input: UpdateTopicInput) => runWorkspaceMutation(event.sender, input, updateTopic));
+  ipcMain.handle("network:delete-topic", (event, input: DeleteTopicInput) => runWorkspaceMutation(event.sender, input, deleteTopic));
+  ipcMain.handle("josim:create-profile", (event, input: CreateGatewayProfileInput) => runWorkspaceMutation(event.sender, input, createGatewayProfile));
+  ipcMain.handle("josim:update-profile", (event, input: UpdateGatewayProfileInput) => runWorkspaceMutation(event.sender, input, updateGatewayProfile));
+  ipcMain.handle("josim:delete-profile", (event, input: DeleteGatewayProfileInput) => runWorkspaceMutation(event.sender, input, deleteGatewayProfile));
+  ipcMain.handle("josim:preview-project", (_event, input: GenerateJosimGatewayProjectInput) => previewJosimGatewayProject(input));
+  ipcMain.handle("josim:generate-project", (_event, input: GenerateJosimGatewayProjectInput) => generateJosimGatewayProject(input));
+  ipcMain.handle("client-library:create-profile", (event, input: CreateClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, createClientLibraryProfile));
+  ipcMain.handle("client-library:update-profile", (event, input: UpdateClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, updateClientLibraryProfile));
+  ipcMain.handle("client-library:delete-profile", (event, input: DeleteClientLibraryProfileInput) => runWorkspaceMutation(event.sender, input, deleteClientLibraryProfile));
+  ipcMain.handle("client-library:preview-project", (_event, input: GenerateClientLibraryProjectInput) => previewClientLibraryProject(input));
+  ipcMain.handle("client-library:generate-project", (_event, input: GenerateClientLibraryProjectInput) => generateClientLibraryProject(input));
+  ipcMain.handle("client-library:validate-mock", (_event, input: GenerateClientLibraryProjectInput) => validateClientLibraryProject(input));
   ipcMain.handle("network:create-flow-view", (event, input: CreateNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, createNetworkFlowView));
   ipcMain.handle("network:update-flow-view", (event, input: UpdateNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, updateNetworkFlowView));
   ipcMain.handle("network:delete-flow-view", (event, input: DeleteNetworkFlowViewInput) => runWorkspaceMutation(event.sender, input, deleteNetworkFlowView));

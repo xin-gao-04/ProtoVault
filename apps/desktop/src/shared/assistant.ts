@@ -8,6 +8,7 @@ export type AssistantModuleId =
   | "layout-lint-docs"
   | "dependency-graph"
   | "network-map"
+  | "topic-codegen"
   | "flow-view-canvas"
   | "git-baseline"
   | "themes-layout";
@@ -31,20 +32,53 @@ export interface AssistantAskInput {
 export interface AssistantAskResponse {
   answer: string;
   model?: string;
+  provider: AssistantProvider;
   endpoint: string;
   moduleIds: AssistantModuleId[];
   fallback: boolean;
   promptSize: number;
   elapsedMs: number;
+  metrics?: AssistantInferenceMetrics;
   error?: string;
+}
+
+export type AssistantProvider = "ollama" | "openai-compatible";
+
+export interface AssistantModelInfo {
+  name: string;
+  sizeBytes?: number;
+  format?: string;
+  family?: string;
+  parameterSize?: string;
+  quantization?: string;
+}
+
+export interface AssistantInferenceMetrics {
+  totalDurationMs: number;
+  loadDurationMs?: number;
+  promptTokens?: number;
+  outputTokens?: number;
+  tokensPerSecond?: number;
+}
+
+export interface AssistantRuntimeCheck {
+  id: "program" | "service" | "model";
+  label: string;
+  status: "pass" | "fail" | "unknown";
+  detail: string;
 }
 
 export interface AssistantRuntimeStatus {
   available: boolean;
+  provider: AssistantProvider;
   endpoint: string;
   models: string[];
+  modelDetails: AssistantModelInfo[];
   selectedModel?: string;
   message?: string;
+  mode: "explain-only";
+  checks: AssistantRuntimeCheck[];
+  recoverySteps: string[];
 }
 
 export const PROTOVAULT_ASSISTANT_MODULES: AssistantKnowledgeModule[] = [
@@ -53,15 +87,16 @@ export const PROTOVAULT_ASSISTANT_MODULES: AssistantKnowledgeModule[] = [
     title: "产品总览与推荐工作流",
     summary: "解释 ProtoVault 的定位、主闭环和各入口之间的职责边界。",
     keywords: ["总览", "工作流", "mvp", "闭环", "入口", "怎么用", "流程", "AI", "助手", "Ollama", "模型", "overview", "workflow"],
-    related: ["workspace", "structured-editing", "network-map", "git-baseline"],
+    related: ["workspace", "structured-editing", "topic-codegen", "git-baseline"],
     content: `
 ProtoVault 是 Windows 优先的数据协议资产管理桌面工具，不是普通 Header 编辑器。
 推荐闭环：打开工作区 → 扫描 C++ Header → 生成协议 IR → 查看/编辑协议字段 → 分析内存布局 → 同步 Header → 生成文档 → Lint → 版本 Diff。
-左侧工作栏负责切换主要视图：协议工作台、关系图谱、网络地图、AI 使用助手等。
-中间区域是主要操作区：协议表格编辑、源码预览/编辑、网络事实表格、数据流画布、报告和问答。
-右侧属性栏只做解释与摘要，不承担主要编辑；字段、枚举、网络事实等编辑应优先在中间表格完成。
-当前事实层分为两条主线：协议结构事实和网络事实。协议结构来自 Header 扫描与结构化编辑；网络事实来自节点、链路、协议绑定和 FlowView。
-AI 使用助手接入本地 Ollama，左侧状态卡可切换已安装模型；日常问答推荐轻量模型 qwen2.5:3b，复杂代码问题可切换到更大的本地模型。`
+左侧工作栏负责切换主要视图：协议工作台、关系图谱、项目数据流、DataContract 与项目生成、源代码管理、AI 使用助手等。
+中间区域是主要操作区：协议表格编辑、源码预览/编辑、DataContract 编辑、项目配置、派生拓扑、报告和问答。
+右侧属性栏只做解释与摘要，不承担主要编辑；字段、枚举、DataContract 和项目配置应在对应工作台完成。
+当前语义主线是：Header/协议 IR → DataContract → 项目发布/订阅配置 → 自动派生本体关系与项目数据流。网络地图只读消费项目配置，不能手工创建节点或链路。
+DataContract 固定业务语义、版本、状态、Topic 路径、Struct、发布周期和缓存策略；JOSim Gateway 与 C Client Library Profile 只声明使用哪些已批准契约以及发布/订阅方向。
+AI 使用助手默认接入本地 Ollama，也支持 llama.cpp 等 OpenAI 兼容端点。模型用于检索、解释和建议，不得绕过校验器直接修改契约、Header 或生成配置。`
   },
   {
     id: "workspace",
@@ -102,7 +137,7 @@ ProtoVault 的 tab 模仿 Visual Studio：单击树节点打开临时预览 tab�
 tab 右键菜单包含：打开文件位置（Header）、关闭、关闭其他、关闭左侧、关闭右侧。
 存在未保存结构化编辑、注释或源码草稿时，tab 显示脏状态；关闭前会提示保存或放弃。
 Ctrl+S 保存当前 tab 范围内的源码、结构化编辑、注释或网络编辑草稿。
-Alt+左箭头返回上一步界面，Alt+右箭头前进到下一步界面。它是 UI 导航历史，不是撤销编辑；恢复的是视图、tab、选中项和网络子标签。`
+Alt+左箭头返回上一步界面，Alt+右箭头前进到下一步界面。它是 UI 导航历史，不是撤销编辑；恢复的是视图、tab、选中项和 DataContract/项目子视图。`
   },
   {
     id: "structured-editing",
@@ -162,30 +197,41 @@ Lint 规则覆盖指针和运行期容器、非定宽类型、缺失字段语义
   },
   {
     id: "network-map",
-    title: "网络地图：节点、链路和协议绑定",
-    summary: "说明网络事实层的 CRUD、链路字段、协议绑定和吞吐估算。",
-    keywords: ["网络地图", "节点", "链路", "协议绑定", "吞吐", "频率", "批量", "峰值系数", "延迟预算", "带宽"],
+    title: "项目驱动的数据流拓扑",
+    summary: "说明项目如何通过发布/订阅 DataContract 自动生成只读拓扑、端到端流和一致性问题。",
+    keywords: ["网络地图", "项目拓扑", "发布", "订阅", "DataContract", "传输桥接", "吞吐", "带宽", "只读"],
     related: ["flow-view-canvas", "layout-lint-docs", "git-baseline"],
     content: `
-网络地图是系统事实层，包含 NetworkNode、NetworkLink、ProtocolBinding 和 FlowView。
-节点表示仿真主控、模型节点、算法服务、网关、存储、可视化、硬件设备、外部系统等实体，可记录主机、进程、软硬件画像和备注。
-链路表示节点之间的通信关系，字段包括源节点、目标节点、传输方式、Endpoint、延迟预算、带宽上限、是否关键和备注。
-延迟预算是用户录入的设计上限，不是当前实测值；后续运行期采样可用于预算与实测对比。
-协议绑定表示某个协议类型在某条链路上传输。估算吞吐 = payloadSize × frequencyHz × batchSize × peakMultiplier。
-峰值系数用于把平均吞吐放大为突发吞吐，1 表示不放大。`
+项目数据流是只读派生视图，不是另一个编辑入口。系统从 JOSim Gateway Profile 和 C Client Library Profile 的 DataContract 选择自动生成参与项目、发布者、订阅者和端到端流。
+一个项目选择 publish、receive 或 both 后，本体层分别生成 publishes/subscribes 关系；数据流层把同一契约的发布项目和订阅项目配对。
+如果只有订阅者或只有发布者，界面给出缺失端点问题；如果两端 transport 不同，给出需要桥接适配器的问题。
+估算带宽 = Struct payloadSize × 1000 / publicationPeriodMs。该值来自契约和协议布局，只用于设计期容量估算，不是运行期实测。
+先修改 DataContract 或项目配置，再刷新派生拓扑；不要手工维护重复的节点、链路和绑定事实。`
+  },
+  {
+    id: "topic-codegen",
+    title: "DataContract 与项目生成",
+    summary: "说明 DataContract 的简化编辑、状态约束，以及 JOSim Gateway 和 C 客户端库项目生成。",
+    keywords: ["topic", "DataContract", "数据结构绑定", "JOSim", "Gateway", "C Client", "ZMQ", "代码生成", "CMake", "订阅", "发布", "缓存"],
+    related: ["structured-editing", "network-map", "layout-lint-docs"],
+    content: `
+DataContract 与项目生成先于项目数据流。工作台分为 DataContract、JOSim 项目和 C 客户端库三个子视图。
+日常编辑只需确认契约名称、代码名称、Topic 路径、Struct、负责人、版本、发布周期和缓存有效期；兼容模式、单位、坐标系、Wire Format、队列等放在高级设置。
+状态按 draft → review → approved → deprecated 迁移；非 draft 契约不能直接改内容，需要创建新版本草稿并记录 supersedes 关系。只有 approved 且布局安全的契约才能进入项目配置。
+JOSim Gateway Profile 批量选择契约并设置 receive、publish 或 both，生成可构建的 CMake Gateway 工程。
+C Client Library Profile 选择相同契约，配置 ZMQ 发布/订阅端点，生成兼容 Visual Studio 的 C 库项目。上层只调用定时发布 set 方法和缓存 get 方法，不接触 ZMQ 订阅细节。
+项目保存后，网络地图自动生成发布者、订阅者、端到端流和 transport bridge 问题，不需要重复编辑网络事实。`
   },
   {
     id: "flow-view-canvas",
-    title: "数据流视角与数据流画布",
-    summary: "说明 FlowView 是观察层，画布展示生产节点、链路载荷、消费节点和风险。",
-    keywords: ["数据流", "FlowView", "画布", "生产节点", "消费节点", "链路载荷", "风险", "瓶颈"],
-    related: ["network-map", "dependency-graph"],
+    title: "项目数据流与本体关系",
+    summary: "说明 DataContract、项目和 transport 如何派生本体关系与端到端流。",
+    keywords: ["数据流", "项目拓扑", "本体", "publishes", "subscribes", "transport", "桥接", "风险"],
+    related: ["network-map", "dependency-graph", "topic-codegen"],
     content: `
-大型仿真通常有很多业务数据流，但它们共享一张数据链路网络。因此 ProtoVault 不以“数据流”为主事实，而是以实体节点和链路为主事实，FlowView 作为观察层。
-数据流视角保存名称、过滤条件、说明和来源，用于定义当前关注范围，例如 Tracking、Telemetry、Control、Replay。
-数据流画布按生产节点 → 链路/协议载荷 → 消费节点分层展示，方向从左到右，线宽表达估算带宽，流光表达传输方向，颜色表达风险。
-画布中的协议载荷可以跳转到对应协议类型；链路详情展示 endpoint、延迟预算、带宽上限、估算带宽、关键等级和风险原因。
-风险提示来自当前录入事实，包括关键链路、带宽超限、高吞吐节点、高连接度节点、高峰值系数、缺失软硬件画像等。`
+项目数据流的权威输入只有 DataContract 和项目 Profile。每个契约绑定一个协议结构，本体关系记录 binds-type；每个项目记录 uses-transport，并通过 publishes/subscribes 连接契约。
+派生拓扑按 DataContract 汇总发布项目与订阅项目，再生成端到端流。点击流中的契约可以回到协议类型，点击“配置项目”可以修改发布/订阅选择。
+风险提示包括无发布者、无订阅者和 transport 不一致。历史手工 NetworkNode、NetworkLink、ProtocolBinding 与 FlowView 只为旧工作区兼容保留，不再作为主界面编辑模型，也不应由 AI 建议优先使用。`
   },
   {
     id: "git-baseline",
@@ -210,12 +256,14 @@ Git 状态摘要仍显示在左侧底部工作区栏；协议治理入口仍在�
   {
     id: "themes-layout",
     title: "主题、布局和界面习惯",
-    summary: "说明 Obsidian 风格、三栏布局、主题切换、滚动区域和工具栏收起。",
-    keywords: ["主题", "布局", "obsidian", "三栏", "拖拽", "隐藏", "滚动", "设置", "tokyo", "简墨"],
+    summary: "说明 Obsidian 风格、三栏布局、主题切换、自动分辨率适配、滚动区域和工具栏收起。",
+    keywords: ["主题", "布局", "分辨率", "自适应", "窄屏", "小屏", "obsidian", "三栏", "拖拽", "隐藏", "滚动", "设置", "tokyo", "简墨"],
     related: ["tabs-navigation", "overview"],
     content: `
 界面采用 Obsidian 风格的暗色/浅色主题变量，并兼容本地主题思路。全局主题在左侧底部工作区设置中切换。
 三栏布局包括左侧协议树/工作栏、中间主工作区、右侧属性 Inspector。左右栏支持拖拽宽度和一键收起，顶部工作栏也可收起。
+界面按可用宽度自动切换档位：宽屏和标准屏保留三栏；紧凑屏自动收起只读 Inspector；窄屏自动收起左右栏并优先保证中间编辑区。侧边箭头可以临时重新展开自动收起的栏位，回到其他档位后恢复该档位策略，不覆盖用户日常保存的宽度和收起偏好。
+窗口高度低于 760px 时会进入矮屏密度：缩小工作栏、导航标题和底部工作区栏，但仍保持协议树独立滚动。应用允许缩小到 720×560，业务页面的多列卡片会根据中间内容区宽度自动降为单列。
 左侧不是单一滚动组件：协议树区域独立滚动，底部工作区栏固定，避免树过长遮挡工作区管理。
 关系图谱和全局 UI 主题联动，不保留独立图谱主题按钮。
 中间表格和报告区域根据主题变量着色，避免浅色主题下表格仍是黑色。`
@@ -270,6 +318,7 @@ ${module.content.trim()}
 3. 如果涉及保存、删除、写入 Header、Git Tag，必须提醒冲突保护和前置条件。
 4. 不要编造未出现在知识库中的功能；不确定时明确说明。
 5. 保持简洁，优先用 3-6 条要点。
+6. 你只能解释、诊断和给出建议，不能声称已经修改 DataContract、Header、项目配置或工作区文件。
 ${workspaceSummary}
 [可用知识模块]
 ${knowledge}

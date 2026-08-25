@@ -34,21 +34,21 @@
 | P0 工程初始化 | 已完成 | pnpm monorepo、Electron/React、CMake、CI | 桌面端与 C++ 核心可构建、测试可运行 |
 | P1 领域模型与契约 | MVP 契约基线完成 / 待收敛 | IR Schema、版本、错误与 API 请求模型、桌面 WorkspaceView 契约校验 | TS 契约与桌面扫描出口校验通过；Canonical IR 与运行态 WorkspaceView 仍是两套模型，C++ 往返未进入主链路 |
 | P2 工作区管理 | MVP 与持久增量索引完成 | 任意目录打开、多级 Header/空目录发现、`.protocol/workspace.json` 目录记录、Header 文件监听、SQLite Header IR cache | fixture 父目录可打开；重启后 warm scan 复用缓存；include 变化会使依赖闭包失效 |
-| P3 Header 解析 | 复杂场景发布门完成 / 服务隔离待深化 | Clang AST 扫描、类型/字段/枚举、别名与匿名 typedef、嵌套声明、报错时部分 AST 恢复、最后有效 IR、明确的不支持语法诊断、持久依赖缓存、AbortSignal 取消 | 复杂解析矩阵与 24 Header 混合压力场景通过；同一 Header 局部损坏时健康声明仍更新，错误声明保留最后有效 IR；真实 `xsf-math` 79 Header 识别 235/235 类型；模板/继承/class/union/方法/位域不静默忽略；独立 C++ Parser Service 仍待收敛 |
+| P3 Header 解析 | 复杂场景发布门完成 / 服务隔离待深化 | Clang AST 扫描、类型/字段/枚举、别名与匿名 typedef、嵌套声明、构造/析构/成员函数隔离、报错时部分 AST 恢复、最后有效 IR、明确的不支持语法诊断、持久依赖缓存、AbortSignal 取消 | 复杂解析矩阵与 24 Header 混合压力场景通过；`final`/`alignas`/属性/导出宏结构可发现；方法体报错不再误删健康字段 IR；真实 `xsf-math` 79 Header 识别 235/235 类型；模板/继承/class/union/方法/位域不静默忽略；独立 C++ Parser Service 仍待收敛 |
 | P4 ABI 布局 | 已完成 MVP | size、offset、alignment、padding、pack、enum underlying type | 与编译器 `sizeof/offsetof` 基准一致 |
 | P5 工作台 UI | 基础纵切完成 | Obsidian 风格合并树、字段、源码、属性、问题面板、三栏拖拽和主题变量兼容 | 示例工作区浏览定位 E2E 已通过 |
-| P6 编辑与生成 | MVP 纵切完成 | 新建 Header、创建 struct/enum、字段/枚举项 CRUD、受控 Header 片段生成、写后重扫 | 基础写入、确定性片段生成和 E2E 通过；完整 IR→Header 生成器仍待深化 |
+| P6 编辑与生成 | MVP 纵切完成 | 新建 Header、创建 struct/enum、字段/枚举项 CRUD、字段 Shift 批量复制粘贴、字段与 Struct 拖拽排序、受控 Header 片段生成、写后重扫 | 基础写入、跨 Struct 复制、源码顺序调整、Clang 写前防护和 E2E 通过；完整 IR→Header 生成器仍待深化 |
 | P7 双向同步 | MVP 与持久恢复完成 / 可视合并待深化 | Header 内容 hash、保存前冲突保护、保存后重扫、外部修改提示、SQLite 最后有效 IR、草稿保留/舍弃选择 | 源码编辑不会静默覆盖外部修改；进程重启后损坏 Header 仍可恢复最后有效 IR；完整 Disk/Base/Draft 可视三方合并待实现 |
 | P8 元数据与文档 | MVP 纵切完成 | 元数据持久化、Header 注释同步、Markdown 文档生成 | 重扫不丢元数据；文档写入 `.protocol/reports/` |
 | P9 协议 Lint | MVP 纵切完成 | 规则引擎、严重等级、源码定位 | 指针/运行期类型、缺失语义、布局问题、枚举问题有测试 |
 | P10 语义 Diff | MVP 与稳定身份完成 | 基线状态比较、字段/枚举/布局变化、兼容性分级、SQLite identity store | fixture 可识别新增、类型/布局变化和 Struct/Field/Enum/枚举值改名；低置信度外部改名确认仍待可视化 |
-| P11 集成发布 | `v0.2.1` Release 收尾中 | E2E、发布检查脚本、发布检查清单、Windows NSIS 安装包与 Portable 包 | `pnpm release:check` 通过；`pnpm release:installer` 生成 `ProtoVault-0.2.1` 分发包；目标机无需 Node/Git/Clang |
+| P11 集成发布 | `v0.2.2` Release 收尾中 | E2E、发布检查脚本、发布检查清单、Windows NSIS 安装包与 Portable 包 | `pnpm release:check` 通过；`pnpm release:installer` 生成 `ProtoVault-0.2.2` 分发包；目标机无需 Node/Git/Clang |
 | P12 协议网络地图 | MVP 纵切完成 | `.protocol/network`、NetworkNode、NetworkLink、ProtocolBinding、节点/链路/绑定表格 | 用户可维护实体节点、通信链路和链路上的协议绑定；协议不再直接持有生产者/消费者 |
-| P13 网络派生分析 | Loop 6 / MVP 闭环完成 | FlowView CRUD、过滤派生视图、数据流画布、网络 Inspector、FlowView Markdown 报告、节点/链路/协议瓶颈提示、示例网络配置 | 可保存业务数据流观察视角，先定义视角再进入画布查看生产节点、链路载荷和消费节点，并可生成网络数据流报告；真实运行采样待后续阶段 |
+| P13 网络派生分析 | Loop 6 / MVP 闭环完成 | FlowView CRUD、过滤派生视图、按实体 ID 聚合的数据流画布、网络 Inspector、FlowView Markdown 报告、节点/链路/协议瓶颈提示、示例网络配置 | 可保存业务数据流观察视角；同一生产/消费实体只渲染一次，一对多链路从同一节点扇出，并可生成网络数据流报告；真实运行采样待后续阶段 |
 | P14 Git 版本治理 | MVP 纵切完成 | Git 状态、分支/Tag 展示、协议 Baseline Tag、版本 Diff、P14 loop 脚本 | 基线创建要求工作区干净；版本 Diff 可对比 Git Tag 与当前工作树；旧快照入口退出 UI；发布门通过 |
 | P15 本地 AI 使用助手 | MVP 纵切完成 | AI 可读功能知识库、模块检索、Ollama status/ask API、AI 使用助手视图、模型切换、轻量模型默认、离线降级 | 不注入全量手册；按问题选择少量模块；Ollama 可用时可选择本地模型，不可用时返回离线知识库摘要 |
 | P16 Git Source Control | MVP 纵切完成 | 左侧 Source Control、暂存/取消暂存、提交、分支切换/创建、Git Inspector、Working Tree/Index/Commit 文件级 Diff tab、可展开提交 Graph、与基线 Tag/Diff 联动 | 可在前端完成本地 Git 提交流程；点击当前变更或历史提交文件子节点在中间打开对比；提交只允许当前工作区范围内暂存项；push/pull/放弃更改延后 |
-| P17 稳定性与分发 | 初始完成 | 文件/进程场景测试、复杂 Header 解析矩阵、真实大目录 AST 流式输出、随包 Git/Clang、Setup/Portable | Desktop 45 个单测、Contracts 4 个测试、Electron E2E 3 个测试通过；正式签名和升级通道待实现 |
+| P17 稳定性与分发 | 初始完成 | 文件/进程场景测试、复杂 Header 解析矩阵、真实大目录 AST 流式输出、随包 Git/Clang、Setup/Portable | Desktop 59 个测试、Contracts 4 个测试、Electron 功能 E2E 8 个通过（另 1 个打包态测试按环境跳过）；正式签名和升级通道待实现 |
 | P18 核心架构硬化 | 核心 Loop 已完成 / 深化项保留 | SQLite 增量索引、稳定 ID、持久最后有效 IR、可取消扫描、Assistant 按需拆包、冲突草稿选择 | 重启缓存、依赖失效、改名身份、取消任务和 E2E 均有测试；Canonical IR/C++ Service、完整三方合并和其余视图拆包继续后续 Loop |
 
 ## 当前技术约束
@@ -83,7 +83,7 @@
 - Playwright 启动真实 Electron 完成加载、Header/Struct/Enum 切换测试。
 - 协议网络地图可维护节点、链路和协议绑定；绑定可链接当前工作区协议类型，并派生 payload size、链路带宽和节点收发数据量。
 - 数据流视角可维护 FlowView，按关键词过滤网络事实，并派生视角内节点、链路、协议绑定、吞吐和风险提示。
-- 网络地图提供“数据流画布”，以生产节点 → 链路 / 协议载荷 → 消费节点的分层方式展示数据流，线宽表达带宽，流光表达方向。
+- 网络地图提供“数据流画布”，以生产节点 → 链路 / 协议载荷 → 消费节点的分层方式展示数据流；节点按实体 ID 合并，一对多/多对一关系从同一卡片扇出或汇聚，线宽表达带宽，流光表达方向。
 - 协议关系图谱收敛为 Header / Struct / Enum 的包含与引用依赖图，不再展示网络数据链路传导。
 - 数据流视角位于数据流画布之前，负责定义业务观察范围；数据流画布负责展示生产节点、链路载荷和消费节点。
 - 图谱右侧 Inspector 可展示网络节点和协议载荷上下文，包括节点画像、链路方向、吞吐、链路约束和瓶颈提示。
@@ -92,7 +92,7 @@
 - 工作区底栏展示 Git 分支、最近 Tag 和脏状态；顶部工具栏提供“基线 Tag”和“版本 Diff”，版本报告写入 `.protocol/baselines/working-tree.json`。
 - 左侧工作栏提供“源代码管理 / Git”视图，切换后左侧 Navigator 变为 Source Control：支持暂存、取消暂存、提交暂存更改、切换本地分支、新建并切换分支，并提供基线 Tag / 版本 Diff 快捷入口；变更文件在中间以 Diff tab 打开，左侧下方显示可展开提交 Graph，历史提交文件子节点可打开 Commit Diff。
 - “AI 使用助手”替代静态帮助页，使用模块化知识库和本地 Ollama 模型回答操作问题；当前本机可用模型为 `qwen2.5:3b` 和 `qwen3-coder:30b`，默认优先使用轻量模型。
-- 发布工程已接入 `electron-builder`，可通过 `pnpm release:installer` 生成 `apps/desktop/release/ProtoVault-0.2.1-Setup-x64.exe` 和 `ProtoVault-0.2.1-Portable-x64.exe`。
+- 发布工程已接入 `electron-builder`，可通过 `pnpm release:installer` 生成 `apps/desktop/release/ProtoVault-0.2.2-Setup-x64.exe` 和 `ProtoVault-0.2.2-Portable-x64.exe`。
 - Header 扫描针对大目录减少无效遍历：默认跳过 `.git`、`.protocol`、`node_modules`、`dist/out/build*`、测试输出等生成目录，并在界面显示当前扫描阶段、处理数量和文件名。
 - `.protocol/cache/workspace-index.sqlite` 保存 Header 指纹、依赖指纹、最后有效 IR 和稳定身份；缓存目录不进入 Git。
 - 新扫描会取消同一窗口的旧扫描并终止对应 Clang 子进程，避免旧结果覆盖新工作区。

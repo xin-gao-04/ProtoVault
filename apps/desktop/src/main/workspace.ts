@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createWriteStream, promises as fs } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
+import { promisify, TextDecoder } from "node:util";
 import { workspaceViewSchema } from "@protovault/contracts";
 import {
   nextEnumValue,
@@ -13,30 +13,58 @@ import {
   renderNewHeader,
   renderStructDeclaration
 } from "./header-generator";
+import {
+  createJosimGatewayGenerationPreview,
+  protocolGenerationDiagnostics,
+  protocolSchemaHash,
+  writeJosimGatewayGeneration
+} from "./josim-generator";
+import { createClientLibraryGenerationPreview } from "./c-client-library-generator";
+import { validateGeneratedClientLibraryWithMock } from "./client-library-validator";
 import { WorkspaceIndex } from "./workspace-index";
 import type {
   AddFieldInput,
   AddEnumValueInput,
   CreateBaselineTagInput,
+  ConvertWorkspaceHeadersToUtf8Input,
   CreateEnumInput,
   CreateHeaderInput,
+  CreateGatewayProfileInput,
+  CreateClientLibraryProfileInput,
   CreateNetworkFlowViewInput,
   CreateNetworkLinkInput,
   CreateNetworkNodeInput,
   CreateProtocolBindingInput,
+  CreateTopicInput,
   CreateStructInput,
   DeleteEnumInput,
   DeleteEnumValueInput,
   DeleteHeaderInput,
+  DeleteGatewayProfileInput,
+  DeleteClientLibraryProfileInput,
   DeleteFieldInput,
   DeleteNetworkFlowViewInput,
   DeleteNetworkLinkInput,
   DeleteNetworkNodeInput,
   DeleteProtocolBindingInput,
+  DeleteTopicInput,
   DeleteStructInput,
   GenerateDocumentInput,
+  GenerateJosimGatewayProjectInput,
+  GenerateClientLibraryProjectInput,
   GenerateNetworkReportInput,
   GeneratedDocumentReport,
+  GeneratedGatewayProjectReport,
+  GeneratedClientLibraryProjectReport,
+  GatewayGenerationPreview,
+  ClientLibraryGenerationPreview,
+  ClientLibraryMockValidationReport,
+  GatewayMode,
+  GatewayTopicDirection,
+  ClientTransportKind,
+  TransportEndpointMode,
+  DataContractStatus,
+  DataContractCompatibility,
   GitBranchInfo,
   GitCommitFileChange,
   GitCheckoutBranchInput,
@@ -51,30 +79,43 @@ import type {
   GitTagInfo,
   GitWorkspaceInput,
   GitWorkspaceStatus,
+  PasteFieldsInput,
   RenameEnumInput,
   RenameHeaderInput,
   RenameStructInput,
+  ReorderFieldsInput,
+  ReorderStructsInput,
   SemanticChange,
   SemanticDiffReport,
   NetworkNodeKind,
   NetworkTransportKind,
+  JOSimIntegrationMode,
   ProtocolBaselineSummary,
   ProtocolBindingCriticality,
+  TopicMatchMode,
+  TopicOverflowPolicy,
+  TopicWireFormat,
+  UpdateGatewayProfileInput,
+  UpdateClientLibraryProfileInput,
   UpdateNetworkLinkInput,
   UpdateNetworkFlowViewInput,
   UpdateNetworkNodeInput,
   UpdateProtocolBindingInput,
+  UpdateTopicInput,
   UpdateDataFlowInput,
   UpdateEnumValueInput,
   UpdateFieldInput,
   UpdateHeaderContentInput,
   UpdateHeaderIncludesInput,
   UpdateNoteInput,
+  UpdateWorkspaceIncludePathsInput,
   WorkspaceDirectoryView,
   WorkspaceDiagnostic,
+  WorkspaceEncodingConversionResult,
   WorkspaceEnumValueView,
   WorkspaceFieldLayoutView,
   WorkspaceFileView,
+  WorkspaceHeaderEncoding,
   WorkspaceLintIssue,
   WorkspaceLintReport,
   WorkspaceMemoryLayoutView,
@@ -82,6 +123,11 @@ import type {
   WorkspaceNetworkNodeView,
   WorkspaceNetworkLinkView,
   WorkspaceProtocolBindingView,
+  WorkspaceTopicView,
+  WorkspaceGatewayProfileView,
+  WorkspaceClientLibraryProfileView,
+  WorkspaceProtocolOntologyView,
+  WorkspaceProjectTopologyView,
   WorkspaceFlowView,
   WorkspaceScanProgress,
   WorkspaceTypeView,
@@ -98,7 +144,7 @@ const CLANG_COMPAT_DIR = "clang-compat";
 let cachedClangPath: string | undefined;
 let cachedGitPath: string | undefined;
 const HEADER_PARSE_CACHE_LIMIT = 4096;
-const HEADER_PARSER_CACHE_VERSION = "5";
+const HEADER_PARSER_CACHE_VERSION = "7";
 const GIT_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 const headerParseCache = new Map<string, { fingerprint: string; types: WorkspaceTypeView[]; diagnostics: WorkspaceDiagnostic[] }>();
 const gitRepositoryContextCache = new Map<string, Promise<GitRepositoryContext | null>>();
@@ -158,24 +204,45 @@ const BASE_TYPE_SIZE: Record<string, { size: number; alignment: number }> = {
   uint64_t: { size: 8, alignment: 8 },
   float: { size: 4, alignment: 4 },
   double: { size: 8, alignment: 8 },
+  "long double": { size: 8, alignment: 8 },
   bool: { size: 1, alignment: 1 },
   char: { size: 1, alignment: 1 },
+  "signed char": { size: 1, alignment: 1 },
+  "unsigned char": { size: 1, alignment: 1 },
+  char8_t: { size: 1, alignment: 1 },
+  char16_t: { size: 2, alignment: 2 },
+  char32_t: { size: 4, alignment: 4 },
+  wchar_t: { size: 2, alignment: 2 },
+  short: { size: 2, alignment: 2 },
+  "short int": { size: 2, alignment: 2 },
+  "signed short": { size: 2, alignment: 2 },
+  "signed short int": { size: 2, alignment: 2 },
+  "unsigned short": { size: 2, alignment: 2 },
+  "unsigned short int": { size: 2, alignment: 2 },
+  int: { size: 4, alignment: 4 },
+  signed: { size: 4, alignment: 4 },
+  "signed int": { size: 4, alignment: 4 },
+  unsigned: { size: 4, alignment: 4 },
+  "unsigned int": { size: 4, alignment: 4 },
+  long: { size: 4, alignment: 4 },
+  "long int": { size: 4, alignment: 4 },
+  "signed long": { size: 4, alignment: 4 },
+  "signed long int": { size: 4, alignment: 4 },
+  "unsigned long": { size: 4, alignment: 4 },
+  "unsigned long int": { size: 4, alignment: 4 },
+  "long long": { size: 8, alignment: 8 },
+  "long long int": { size: 8, alignment: 8 },
+  "signed long long": { size: 8, alignment: 8 },
+  "signed long long int": { size: 8, alignment: 8 },
+  "unsigned long long": { size: 8, alignment: 8 },
+  "unsigned long long int": { size: 8, alignment: 8 },
   "std::byte": { size: 1, alignment: 1 }
 };
 
-// Clang exposes typedef/using aliases through desugaredQualType. These names are
-// used only as layout fallbacks so direct non-fixed-width fields still remain a
-// lint concern under the MVP protocol policy.
-const CANONICAL_CPP_TYPE_SIZE: Record<string, { size: number; alignment: number }> = {
-  "signed char": { size: 1, alignment: 1 },
-  "unsigned char": { size: 1, alignment: 1 },
-  short: { size: 2, alignment: 2 },
-  "unsigned short": { size: 2, alignment: 2 },
-  int: { size: 4, alignment: 4 },
-  "unsigned int": { size: 4, alignment: 4 },
-  "long long": { size: 8, alignment: 8 },
-  "unsigned long long": { size: 8, alignment: 8 }
-};
+// Windows x64 uses LLP64: long/wchar_t are 4/2 bytes and long double is 8 bytes.
+// Clang normalizes legal spelling variants (for example `short unsigned int`) to
+// the canonical names represented above before they reach the AST view.
+const CANONICAL_CPP_TYPE_SIZE = BASE_TYPE_SIZE;
 
 const NETWORK_NODE_KINDS = new Set<NetworkNodeKind>([
   "simulator",
@@ -192,6 +259,16 @@ const NETWORK_NODE_KINDS = new Set<NetworkNodeKind>([
 const NETWORK_TRANSPORT_KINDS = new Set<NetworkTransportKind>(["udp", "tcp", "dds", "shared-memory", "file", "mq", "custom", "manual"]);
 const PROTOCOL_BINDING_CRITICALITIES = new Set<ProtocolBindingCriticality>(["low", "normal", "high", "critical"]);
 const NETWORK_FLOW_VIEW_SOURCES = new Set<WorkspaceFlowView["source"]>(["manual", "derived", "ai"]);
+const TOPIC_MATCH_MODES = new Set<TopicMatchMode>(["exact", "prefix"]);
+const TOPIC_WIRE_FORMATS = new Set<TopicWireFormat>(["raw-struct", "protovault-framed-v1"]);
+const TOPIC_OVERFLOW_POLICIES = new Set<TopicOverflowPolicy>(["latest", "drop-oldest", "drop-newest", "reject"]);
+const DATA_CONTRACT_STATUSES = new Set<DataContractStatus>(["draft", "review", "approved", "deprecated"]);
+const DATA_CONTRACT_COMPATIBILITIES = new Set<DataContractCompatibility>(["exact", "backward", "forward", "full"]);
+const GATEWAY_TOPIC_DIRECTIONS = new Set<GatewayTopicDirection>(["receive", "publish", "both"]);
+const GATEWAY_MODES = new Set<GatewayMode>(["communication-only", "simulation-federate"]);
+const JOSIM_INTEGRATION_MODES = new Set<JOSimIntegrationMode>(["package", "source"]);
+const CLIENT_TRANSPORT_KINDS = new Set<ClientTransportKind>(["zmq"]);
+const TRANSPORT_ENDPOINT_MODES = new Set<TransportEndpointMode>(["bind", "connect"]);
 
 type SizeInfo = { size: number; alignment: number; supported: true } | { supported: false; reason: string };
 
@@ -210,7 +287,7 @@ interface AstNode {
   type?: { qualType?: string; desugaredQualType?: string };
   value?: string | boolean;
   loc?: AstLocation;
-  range?: { begin?: AstLocation };
+  range?: { begin?: AstLocation; end?: AstLocation };
   inner?: AstNode[];
 }
 
@@ -276,19 +353,34 @@ function shouldSkipDirectory(name: string): boolean {
     || normalized.startsWith("cmake-build");
 }
 
-function includeRootsForHeaders(root: string, headers: string[]): string[] {
-  const uniqueRoots = new Set<string>([root]);
+function includeRootsForHeaders(root: string, headers: string[], additionalIncludeRoots: string[] = []): string[] {
+  const workspaceRoots = new Set<string>([resolve(root)]);
   for (const header of headers) {
     let current = dirname(header);
     while (isInsideWorkspace(current, root)) {
-      uniqueRoots.add(current);
+      workspaceRoots.add(resolve(current));
       if (current === root) break;
       const parent = dirname(current);
       if (parent === current) break;
       current = parent;
     }
   }
-  return [...uniqueRoots].sort((a, b) => a.localeCompare(b));
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const append = (path: string): void => {
+    const normalized = resolve(path);
+    const identity = normalized.toLowerCase();
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    ordered.push(normalized);
+  };
+  append(root);
+  [...workspaceRoots]
+    .filter((path) => resolve(path).toLowerCase() !== resolve(root).toLowerCase())
+    .sort((left, right) => left.localeCompare(right))
+    .forEach(append);
+  additionalIncludeRoots.forEach(append);
+  return ordered;
 }
 
 async function discoverWorkspace(root: string, signal?: AbortSignal): Promise<WorkspaceDiscovery> {
@@ -430,8 +522,45 @@ function stableId(kind: string, qualifiedName: string): string {
   return `${kind}:${createHash("sha1").update(qualifiedName).digest("hex").slice(0, 16)}`;
 }
 
-function contentHash(content: string): string {
+function contentHash(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
+}
+
+interface DecodedHeaderSource {
+  content: string;
+  encoding: WorkspaceHeaderEncoding;
+  rawHash: string;
+}
+
+function decodeHeaderBuffer(buffer: Buffer): DecodedHeaderSource {
+  const rawHash = contentHash(buffer);
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return { content: buffer.subarray(3).toString("utf8"), encoding: "utf8-bom", rawHash };
+  }
+  try {
+    return { content: new TextDecoder("utf-8", { fatal: true }).decode(buffer), encoding: "utf8", rawHash };
+  } catch {
+    try {
+      return { content: new TextDecoder("gb18030", { fatal: true }).decode(buffer), encoding: "gb18030", rawHash };
+    } catch {
+      return { content: buffer.toString("utf8"), encoding: "unknown", rawHash };
+    }
+  }
+}
+
+async function readHeaderSource(path: string): Promise<DecodedHeaderSource> {
+  return decodeHeaderBuffer(await fs.readFile(path));
+}
+
+async function readEditableHeaderContent(path: string): Promise<string> {
+  const source = await readHeaderSource(path);
+  if (source.encoding === "gb18030") {
+    throw new Error("当前 Header 使用 GBK/GB18030 编码。请先在工作区设置中执行“批量转为 UTF-8”，再进行结构化编辑。");
+  }
+  if (source.encoding === "unknown") {
+    throw new Error("当前 Header 编码无法可靠识别。请先将文件转换为 UTF-8，再进行结构化编辑。");
+  }
+  return source.content;
 }
 
 function resolveSourcePath(file: string | undefined, workspaceRoot: string, fallback: string): string {
@@ -567,7 +696,6 @@ function ensureEnumBodyTrailingComma(body: string): string {
 
 const BRIEF_COMMENT_TAG = "@brief";
 const LEGACY_NOTE_COMMENT_TAG = "@protovault-note:";
-const CONTROLLED_LINE_COMMENT_PATTERN = new RegExp(`^\\s*///\\s*(?:${escapeRegExp(BRIEF_COMMENT_TAG)}\\b|${escapeRegExp(LEGACY_NOTE_COMMENT_TAG)})(?:\\s?(.*))?$`);
 
 interface SourceCommentBlock {
   start: number;
@@ -653,6 +781,85 @@ function commentBlockBefore(lines: string[], lineIndex: number): SourceCommentBl
   return undefined;
 }
 
+interface SourceLineBlock {
+  id: string;
+  start: number;
+  end: number;
+  lines: string[];
+}
+
+function sourceLineEnding(content: string): "\r\n" | "\n" {
+  return content.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function assertExactOrder(currentIds: string[], orderedIds: string[], label: string): void {
+  if (orderedIds.length !== currentIds.length || new Set(orderedIds).size !== orderedIds.length) {
+    throw new Error(`${label}排序列表必须完整且不能包含重复项。`);
+  }
+  const current = new Set(currentIds);
+  if (orderedIds.some((id) => !current.has(id))) throw new Error(`${label}排序列表包含不属于当前对象的成员。`);
+}
+
+function replaceBlocksInSlots(lines: string[], blocks: SourceLineBlock[], orderedIds: string[]): string[] {
+  const slots = [...blocks].sort((left, right) => left.start - right.start);
+  for (let index = 1; index < slots.length; index += 1) {
+    if (slots[index - 1].end > slots[index].start) {
+      throw new Error("源码成员共享同一声明行或注释块，暂不能安全拖拽排序。");
+    }
+  }
+  const byId = new Map(blocks.map((block) => [block.id, block]));
+  const output = [...lines];
+  for (let index = slots.length - 1; index >= 0; index -= 1) {
+    const slot = slots[index];
+    const replacement = byId.get(orderedIds[index]);
+    if (!replacement) throw new Error("无法找到排序目标的源码块。");
+    output.splice(slot.start, slot.end - slot.start, ...replacement.lines);
+  }
+  return output;
+}
+
+function fieldSourceBlock(lines: string[], field: WorkspaceTypeView["fields"][number]): SourceLineBlock {
+  if (!field.location?.line) throw new Error(`字段 ${field.name} 缺少源码位置，暂不能拖拽排序。`);
+  const lineIndex = field.location.line - 1;
+  const line = lines[lineIndex] ?? "";
+  if (!new RegExp(`\\b${escapeRegExp(field.name)}\\b`).test(line) || !line.includes(";")) {
+    throw new Error(`无法在 Header 中定位字段声明行：${field.name}`);
+  }
+  const comment = commentBlockBefore(lines, lineIndex);
+  const start = comment?.start ?? lineIndex;
+  return { id: field.id, start, end: lineIndex + 1, lines: lines.slice(start, lineIndex + 1) };
+}
+
+function structDeclarationEndLineIndex(lines: string[], declarationLineIndex: number, name: string): number {
+  const sanitized = stripCommentsPreserveLines(lines.slice(declarationLineIndex).join("\n")).split(/\r?\n/);
+  let depth = 0;
+  let opened = false;
+  for (let offset = 0; offset < sanitized.length; offset += 1) {
+    const line = sanitized[offset] ?? "";
+    const opens = countOccurrences(line, "{");
+    const closes = countOccurrences(line, "}");
+    if (opens > 0) opened = true;
+    depth += opens - closes;
+    if (opened && depth === 0) {
+      if (!/}\s*;/.test(line)) throw new Error(`无法确认 struct ${name} 的声明结束位置。`);
+      return declarationLineIndex + offset + 1;
+    }
+  }
+  throw new Error(`无法在 Header 中定位 struct ${name} 的完整声明。`);
+}
+
+function structSourceBlock(lines: string[], type: WorkspaceTypeView): SourceLineBlock {
+  if (!type.location?.line) throw new Error(`struct ${type.name} 缺少源码位置，暂不能拖拽排序。`);
+  const declarationLineIndex = type.location.line - 1;
+  if (!new RegExp(`\\bstruct\\s+${escapeRegExp(type.name)}\\b`).test(lines[declarationLineIndex] ?? "")) {
+    throw new Error(`无法在 Header 中定位 struct ${type.name} 的声明起点。`);
+  }
+  const comment = commentBlockBefore(lines, declarationLineIndex);
+  const start = comment?.start ?? declarationLineIndex;
+  const end = structDeclarationEndLineIndex(lines, declarationLineIndex, type.name);
+  return { id: type.id, start, end, lines: lines.slice(start, end) };
+}
+
 async function atomicWriteFile(targetPath: string, content: string): Promise<void> {
   await fs.mkdir(dirname(targetPath), { recursive: true });
   const tempPath = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
@@ -666,6 +873,10 @@ interface WorkspaceMetadata {
   dataFlows: Record<string, { producers: string[]; consumers: string[] }>;
 }
 
+interface WorkspaceScanSettings {
+  additionalIncludePaths: string[];
+}
+
 interface SourceNoteScan {
   notes: Record<string, string>;
   targetIds: Set<string>;
@@ -673,6 +884,85 @@ interface SourceNoteScan {
 
 function metadataPath(root: string): string {
   return join(root, ".protocol", "meta", "metadata.json");
+}
+
+function workspaceRecordPath(root: string): string {
+  return join(root, ".protocol", "workspace.json");
+}
+
+function normalizeAdditionalIncludePaths(root: string, values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const normalized: string[] = [];
+  const identities = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.includes("\0")) continue;
+    const displayPath = trimmed.replaceAll("/", "\\");
+    const identity = resolve(isAbsolute(displayPath) ? displayPath : join(root, displayPath)).toLowerCase();
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    normalized.push(displayPath);
+  }
+  return normalized;
+}
+
+async function readWorkspaceSettings(root: string): Promise<WorkspaceScanSettings> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(workspaceRecordPath(root), "utf8")) as {
+      settings?: { additionalIncludePaths?: unknown };
+    };
+    return { additionalIncludePaths: normalizeAdditionalIncludePaths(root, parsed.settings?.additionalIncludePaths) };
+  } catch {
+    return { additionalIncludePaths: [] };
+  }
+}
+
+async function resolveAdditionalIncludeRoots(root: string, configuredPaths: string[]): Promise<{
+  roots: string[];
+  diagnostics: WorkspaceDiagnostic[];
+}> {
+  const roots: string[] = [];
+  const diagnostics: WorkspaceDiagnostic[] = [];
+  const seen = new Set<string>();
+  for (const configuredPath of configuredPaths) {
+    const target = resolve(isAbsolute(configuredPath) ? configuredPath : join(root, configuredPath));
+    const identity = target.toLowerCase();
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    try {
+      const stat = await fs.stat(target);
+      if (!stat.isDirectory()) throw new Error("不是目录");
+      roots.push(target);
+    } catch {
+      diagnostics.push({
+        severity: "warning",
+        message: `补充依赖路径不可用，已跳过：${configuredPath}`
+      });
+    }
+  }
+  return { roots, diagnostics };
+}
+
+async function writeWorkspaceSettings(root: string, additionalIncludePaths: string[]): Promise<void> {
+  const recordPath = workspaceRecordPath(root);
+  let record: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(await fs.readFile(recordPath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) record = parsed as Record<string, unknown>;
+  } catch {
+    // A first-time setting save intentionally creates the record before scanning.
+  }
+  const existingSettings = record.settings && typeof record.settings === "object" && !Array.isArray(record.settings)
+    ? record.settings as Record<string, unknown>
+    : {};
+  const nextRecord = {
+    ...record,
+    schemaVersion: 1,
+    workspace: record.workspace ?? { name: basename(root), rootPath: root },
+    settings: { ...existingSettings, additionalIncludePaths }
+  };
+  await atomicWriteFile(recordPath, `${JSON.stringify(nextRecord, null, 2)}\n`);
 }
 
 async function readMetadata(root: string): Promise<WorkspaceMetadata> {
@@ -739,11 +1029,15 @@ function networkPath(root: string): string {
 
 function emptyNetworkMap(updatedAt?: string): WorkspaceNetworkMapView {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes: [],
     links: [],
     bindings: [],
+    topics: [],
+    gatewayProfiles: [],
+    clientLibraryProfiles: [],
     views: [],
+    projectTopology: { participants: [], flows: [], issues: [] },
     updatedAt
   };
 }
@@ -759,7 +1053,7 @@ function cleanRequiredText(value: string, label: string): string {
   return text;
 }
 
-function normalizePositiveNumber(value: unknown, fallback: number, label: string): number {
+function normalizePositiveNumber(value: unknown, label: string): number {
   const numberValue = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numberValue) || numberValue <= 0) throw new Error(`${label} 必须大于 0。`);
   return numberValue;
@@ -772,9 +1066,15 @@ function normalizeNonNegativeNumber(value: unknown, label: string): number | und
   return numberValue;
 }
 
-function normalizePositiveInteger(value: unknown, fallback: number, label: string): number {
+function normalizePositiveInteger(value: unknown, label: string): number {
   const numberValue = typeof value === "number" ? value : Number(value);
   if (!Number.isInteger(numberValue) || numberValue <= 0) throw new Error(`${label} 必须是大于 0 的整数。`);
+  return numberValue;
+}
+
+function normalizeNonNegativeInteger(value: unknown, fallback: number, label: string): number {
+  const numberValue = value === undefined || value === null || value === "" ? fallback : typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(numberValue) || numberValue < 0) throw new Error(`${label} 必须是非负整数。`);
   return numberValue;
 }
 
@@ -794,6 +1094,42 @@ function parseProtocolBindingCriticality(value: unknown): ProtocolBindingCritica
   return typeof value === "string" && PROTOCOL_BINDING_CRITICALITIES.has(value as ProtocolBindingCriticality)
     ? value as ProtocolBindingCriticality
     : "normal";
+}
+
+function parseTopicMatchMode(value: unknown): TopicMatchMode {
+  return typeof value === "string" && TOPIC_MATCH_MODES.has(value as TopicMatchMode) ? value as TopicMatchMode : "exact";
+}
+
+function parseTopicWireFormat(value: unknown): TopicWireFormat {
+  return typeof value === "string" && TOPIC_WIRE_FORMATS.has(value as TopicWireFormat) ? value as TopicWireFormat : "raw-struct";
+}
+
+function parseTopicOverflowPolicy(value: unknown): TopicOverflowPolicy {
+  return typeof value === "string" && TOPIC_OVERFLOW_POLICIES.has(value as TopicOverflowPolicy) ? value as TopicOverflowPolicy : "drop-oldest";
+}
+
+function parseDataContractStatus(value: unknown): DataContractStatus {
+  return typeof value === "string" && DATA_CONTRACT_STATUSES.has(value as DataContractStatus) ? value as DataContractStatus : "approved";
+}
+
+function parseDataContractCompatibility(value: unknown): DataContractCompatibility {
+  return typeof value === "string" && DATA_CONTRACT_COMPATIBILITIES.has(value as DataContractCompatibility) ? value as DataContractCompatibility : "exact";
+}
+
+function parseGatewayMode(value: unknown): GatewayMode {
+  return typeof value === "string" && GATEWAY_MODES.has(value as GatewayMode) ? value as GatewayMode : "communication-only";
+}
+
+function parseJosimIntegrationMode(value: unknown): JOSimIntegrationMode {
+  return typeof value === "string" && JOSIM_INTEGRATION_MODES.has(value as JOSimIntegrationMode) ? value as JOSimIntegrationMode : "package";
+}
+
+function parseClientTransportKind(value: unknown): ClientTransportKind {
+  return typeof value === "string" && CLIENT_TRANSPORT_KINDS.has(value as ClientTransportKind) ? value as ClientTransportKind : "zmq";
+}
+
+function parseTransportEndpointMode(value: unknown, fallback: TransportEndpointMode): TransportEndpointMode {
+  return typeof value === "string" && TRANSPORT_ENDPOINT_MODES.has(value as TransportEndpointMode) ? value as TransportEndpointMode : fallback;
 }
 
 function createNetworkId(prefix: string): string {
@@ -855,6 +1191,42 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
       })
     : [];
   const linkIds = new Set(links.map((link) => link.id));
+  const topics = Array.isArray(parsed.topics)
+    ? parsed.topics.flatMap((topic): WorkspaceTopicView[] => {
+        if (!topic || typeof topic !== "object") return [];
+        const candidate = topic as Partial<WorkspaceTopicView>;
+        const id = cleanOptionalText(candidate.id);
+        const name = cleanOptionalText(candidate.name);
+        const topicPath = cleanOptionalText(candidate.topicPath);
+        const typeId = cleanOptionalText(candidate.typeId);
+        if (!id || !name || !topicPath || !typeId) return [];
+        return [{
+          id,
+          name,
+          topicPath,
+          typeId,
+          semanticName: cleanOptionalText(candidate.semanticName) ?? name,
+          contractVersion: cleanOptionalText(candidate.contractVersion) ?? "1.0.0",
+          status: parseDataContractStatus(candidate.status),
+          compatibility: parseDataContractCompatibility(candidate.compatibility),
+          owner: cleanOptionalText(candidate.owner),
+          unitSystem: cleanOptionalText(candidate.unitSystem),
+          coordinateFrame: cleanOptionalText(candidate.coordinateFrame),
+          timeSemantics: cleanOptionalText(candidate.timeSemantics),
+          publicationPeriodMs: normalizePositiveInteger(candidate.publicationPeriodMs ?? 1000, "定时发布周期"),
+          cacheTtlMs: normalizeNonNegativeInteger(candidate.cacheTtlMs ?? 0, 0, "缓存有效期"),
+          supersedesContractId: cleanOptionalText(candidate.supersedesContractId),
+          matchMode: parseTopicMatchMode(candidate.matchMode),
+          wireFormat: parseTopicWireFormat(candidate.wireFormat),
+          queueDepth: normalizePositiveInteger(candidate.queueDepth ?? 1024, "Topic 队列深度"),
+          overflowPolicy: parseTopicOverflowPolicy(candidate.overflowPolicy),
+          eligible: false,
+          diagnostics: [],
+          notes: cleanOptionalText(candidate.notes)
+        }];
+      })
+    : [];
+  const topicIds = new Set(topics.map((topic) => topic.id));
   const bindings = Array.isArray(parsed.bindings)
     ? parsed.bindings.flatMap((binding): WorkspaceProtocolBindingView[] => {
         if (!binding || typeof binding !== "object") return [];
@@ -869,13 +1241,96 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           name,
           linkId,
           typeId,
+          topicId: topicIds.has(cleanOptionalText(candidate.topicId) ?? "") ? cleanOptionalText(candidate.topicId) : undefined,
           dataName: cleanOptionalText(candidate.dataName),
           frequencyHz: normalizeNonNegativeNumber(candidate.frequencyHz, "发送频率") ?? 0,
-          batchSize: normalizePositiveInteger(candidate.batchSize ?? 1, 1, "批量大小"),
-          peakMultiplier: normalizePositiveNumber(candidate.peakMultiplier ?? 1, 1, "峰值倍数"),
+          batchSize: normalizePositiveInteger(candidate.batchSize ?? 1, "批量大小"),
+          peakMultiplier: normalizePositiveNumber(candidate.peakMultiplier ?? 1, "峰值倍数"),
           criticality: parseProtocolBindingCriticality(candidate.criticality),
           notes: cleanOptionalText(candidate.notes),
           estimatedBandwidthBps: 0
+        }];
+      })
+    : [];
+  const gatewayProfiles = Array.isArray(parsed.gatewayProfiles)
+    ? parsed.gatewayProfiles.flatMap((profile): WorkspaceGatewayProfileView[] => {
+        if (!profile || typeof profile !== "object") return [];
+        const candidate = profile as Partial<WorkspaceGatewayProfileView>;
+        const id = cleanOptionalText(candidate.id);
+        const name = cleanOptionalText(candidate.name);
+        const projectName = cleanOptionalText(candidate.projectName);
+        const dllName = cleanOptionalText(candidate.dllName);
+        const cppNamespace = cleanOptionalText(candidate.cppNamespace);
+        const outputDirectory = cleanOptionalText(candidate.outputDirectory);
+        const subscriberName = cleanOptionalText(candidate.subscriberName);
+        if (!id || !name || !projectName || !dllName || !cppNamespace || !outputDirectory || !subscriberName) return [];
+        const topicSelections = Array.isArray(candidate.topicSelections)
+          ? candidate.topicSelections.flatMap((selection) => {
+              if (!selection || typeof selection !== "object") return [];
+              const topicId = cleanOptionalText((selection as { topicId?: unknown }).topicId);
+              const direction = cleanOptionalText((selection as { direction?: unknown }).direction) as GatewayTopicDirection | undefined;
+              if (!topicId || !topicIds.has(topicId) || !direction || !GATEWAY_TOPIC_DIRECTIONS.has(direction)) return [];
+              return [{ topicId, direction }];
+            })
+          : [];
+        const nodeId = cleanOptionalText(candidate.nodeId);
+        return [{
+          id,
+          name,
+          nodeId: nodeId && nodeIds.has(nodeId) ? nodeId : undefined,
+          projectName,
+          dllName,
+          cppNamespace,
+          outputDirectory,
+          josimRoot: cleanOptionalText(candidate.josimRoot) ?? "",
+          integrationMode: parseJosimIntegrationMode(candidate.integrationMode),
+          gatewayMode: parseGatewayMode(candidate.gatewayMode),
+          subscriberName,
+          workerThreads: normalizePositiveInteger(candidate.workerThreads ?? 1, "Gateway 工作线程数"),
+          topicSelections,
+          updatedAt: cleanOptionalText(candidate.updatedAt)
+        }];
+      })
+    : [];
+  const clientLibraryProfiles = Array.isArray(parsed.clientLibraryProfiles)
+    ? parsed.clientLibraryProfiles.flatMap((profile): WorkspaceClientLibraryProfileView[] => {
+        if (!profile || typeof profile !== "object") return [];
+        const candidate = profile as Partial<WorkspaceClientLibraryProfileView>;
+        const id = cleanOptionalText(candidate.id);
+        const name = cleanOptionalText(candidate.name);
+        const projectName = cleanOptionalText(candidate.projectName);
+        const libraryName = cleanOptionalText(candidate.libraryName);
+        const apiPrefix = cleanOptionalText(candidate.apiPrefix);
+        const outputDirectory = cleanOptionalText(candidate.outputDirectory);
+        const publishEndpoint = cleanOptionalText(candidate.publishEndpoint);
+        const subscribeEndpoint = cleanOptionalText(candidate.subscribeEndpoint);
+        if (!id || !name || !projectName || !libraryName || !apiPrefix || !outputDirectory || !publishEndpoint || !subscribeEndpoint) return [];
+        const topicSelections = Array.isArray(candidate.topicSelections)
+          ? candidate.topicSelections.flatMap((selection) => {
+              if (!selection || typeof selection !== "object") return [];
+              const topicId = cleanOptionalText((selection as { topicId?: unknown }).topicId);
+              const direction = cleanOptionalText((selection as { direction?: unknown }).direction) as GatewayTopicDirection | undefined;
+              if (!topicId || !topicIds.has(topicId) || !direction || !GATEWAY_TOPIC_DIRECTIONS.has(direction)) return [];
+              return [{ topicId, direction }];
+            })
+          : [];
+        const nodeId = cleanOptionalText(candidate.nodeId);
+        return [{
+          id,
+          name,
+          nodeId: nodeId && nodeIds.has(nodeId) ? nodeId : undefined,
+          projectName,
+          libraryName,
+          apiPrefix,
+          outputDirectory,
+          transport: parseClientTransportKind(candidate.transport),
+          publishEndpoint,
+          publishMode: parseTransportEndpointMode(candidate.publishMode, "bind"),
+          subscribeEndpoint,
+          subscribeMode: parseTransportEndpointMode(candidate.subscribeMode, "connect"),
+          ioThreads: normalizePositiveInteger(candidate.ioThreads ?? 1, "传输 I/O 线程数"),
+          topicSelections,
+          updatedAt: cleanOptionalText(candidate.updatedAt)
         }];
       })
     : [];
@@ -891,11 +1346,15 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
       })
     : [];
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes,
     links,
     bindings,
+    topics,
+    gatewayProfiles,
+    clientLibraryProfiles,
     views,
+    projectTopology: { participants: [], flows: [], issues: [] },
     updatedAt: cleanOptionalText(parsed.updatedAt)
   };
 }
@@ -910,7 +1369,7 @@ async function readNetworkMap(root: string): Promise<WorkspaceNetworkMapView> {
 
 function networkMapForStorage(network: WorkspaceNetworkMapView) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes: network.nodes.map((node) => ({
       id: node.id,
       name: node.name,
@@ -940,12 +1399,68 @@ function networkMapForStorage(network: WorkspaceNetworkMapView) {
       name: binding.name,
       linkId: binding.linkId,
       typeId: binding.typeId,
+      topicId: binding.topicId,
       dataName: binding.dataName,
       frequencyHz: binding.frequencyHz,
       batchSize: binding.batchSize,
       peakMultiplier: binding.peakMultiplier,
       criticality: binding.criticality,
       notes: binding.notes
+    })),
+    topics: network.topics.map((topic) => ({
+      id: topic.id,
+      name: topic.name,
+      topicPath: topic.topicPath,
+      typeId: topic.typeId,
+      semanticName: topic.semanticName,
+      contractVersion: topic.contractVersion,
+      status: topic.status,
+      compatibility: topic.compatibility,
+      owner: topic.owner,
+      unitSystem: topic.unitSystem,
+      coordinateFrame: topic.coordinateFrame,
+      timeSemantics: topic.timeSemantics,
+      publicationPeriodMs: topic.publicationPeriodMs,
+      cacheTtlMs: topic.cacheTtlMs,
+      supersedesContractId: topic.supersedesContractId,
+      matchMode: topic.matchMode,
+      wireFormat: topic.wireFormat,
+      queueDepth: topic.queueDepth,
+      overflowPolicy: topic.overflowPolicy,
+      notes: topic.notes
+    })),
+    gatewayProfiles: network.gatewayProfiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      nodeId: profile.nodeId,
+      projectName: profile.projectName,
+      dllName: profile.dllName,
+      cppNamespace: profile.cppNamespace,
+      outputDirectory: profile.outputDirectory,
+      josimRoot: profile.josimRoot,
+      integrationMode: profile.integrationMode,
+      gatewayMode: profile.gatewayMode,
+      subscriberName: profile.subscriberName,
+      workerThreads: profile.workerThreads,
+      topicSelections: profile.topicSelections,
+      updatedAt: profile.updatedAt
+    })),
+    clientLibraryProfiles: network.clientLibraryProfiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      nodeId: profile.nodeId,
+      projectName: profile.projectName,
+      libraryName: profile.libraryName,
+      apiPrefix: profile.apiPrefix,
+      outputDirectory: profile.outputDirectory,
+      transport: profile.transport,
+      publishEndpoint: profile.publishEndpoint,
+      publishMode: profile.publishMode,
+      subscribeEndpoint: profile.subscribeEndpoint,
+      subscribeMode: profile.subscribeMode,
+      ioThreads: profile.ioThreads,
+      topicSelections: profile.topicSelections,
+      updatedAt: profile.updatedAt
     })),
     views: network.views,
     updatedAt: new Date().toISOString()
@@ -963,8 +1478,152 @@ function protocolPayloadSize(type: WorkspaceTypeView | undefined): number | unde
   return undefined;
 }
 
+export function buildProtocolOntology(network: WorkspaceNetworkMapView, types: WorkspaceTypeView[]): WorkspaceProtocolOntologyView {
+  const objectById = new Map<string, WorkspaceProtocolOntologyView["objects"][number]>();
+  const relationById = new Map<string, WorkspaceProtocolOntologyView["relations"][number]>();
+  const addObject = (object: WorkspaceProtocolOntologyView["objects"][number]): void => {
+    if (!objectById.has(object.id)) objectById.set(object.id, object);
+  };
+  const addRelation = (kind: WorkspaceProtocolOntologyView["relations"][number]["kind"], fromId: string, toId: string): void => {
+    const id = `${kind}:${fromId}:${toId}`;
+    if (!relationById.has(id)) relationById.set(id, { id, kind, fromId, toId });
+  };
+  for (const type of types) addObject({ id: type.id, kind: "data-structure", name: type.qualifiedName });
+  for (const node of network.nodes) addObject({ id: node.id, kind: "network-node", name: node.name });
+  for (const link of network.links) addObject({ id: link.id, kind: "network-link", name: link.name });
+  for (const topic of network.topics) {
+    addObject({ id: topic.id, kind: "data-contract", name: topic.semanticName, status: topic.status, version: topic.contractVersion });
+    addRelation("binds-type", topic.id, topic.typeId);
+    if (topic.supersedesContractId) addRelation("supersedes", topic.id, topic.supersedesContractId);
+  }
+  for (const binding of network.bindings) if (binding.topicId) addRelation("carried-by", binding.topicId, binding.linkId);
+  if (network.gatewayProfiles.length > 0) addObject({ id: "transport:josim", kind: "transport-adapter", name: "JOSim Gateway" });
+  for (const profile of network.gatewayProfiles) {
+    addObject({ id: profile.id, kind: "gateway-profile", name: profile.name });
+    addRelation("uses-transport", profile.id, "transport:josim");
+    if (profile.nodeId) addRelation("deployed-to", profile.id, profile.nodeId);
+    for (const selection of profile.topicSelections) {
+      if (selection.direction !== "receive") addRelation("publishes", profile.id, selection.topicId);
+      if (selection.direction !== "publish") addRelation("subscribes", profile.id, selection.topicId);
+    }
+  }
+  for (const transport of [...new Set(network.clientLibraryProfiles.map((profile) => profile.transport))]) {
+    addObject({ id: `transport:${transport}`, kind: "transport-adapter", name: transport.toUpperCase() });
+  }
+  for (const profile of network.clientLibraryProfiles) {
+    addObject({ id: profile.id, kind: "client-library-profile", name: profile.name });
+    addRelation("uses-transport", profile.id, `transport:${profile.transport}`);
+    if (profile.nodeId) addRelation("deployed-to", profile.id, profile.nodeId);
+    for (const selection of profile.topicSelections) {
+      if (selection.direction !== "receive") addRelation("publishes", profile.id, selection.topicId);
+      if (selection.direction !== "publish") addRelation("subscribes", profile.id, selection.topicId);
+    }
+  }
+  return { objects: [...objectById.values()], relations: [...relationById.values()] };
+}
+
+export function buildProjectTopology(network: WorkspaceNetworkMapView, types: WorkspaceTypeView[]): WorkspaceProjectTopologyView {
+  const participants: WorkspaceProjectTopologyView["participants"] = [
+    ...network.gatewayProfiles.map((profile) => ({
+      id: `project:${profile.id}`,
+      profileId: profile.id,
+      kind: "josim-gateway" as const,
+      name: profile.name,
+      projectName: profile.projectName,
+      transport: "josim",
+      publishTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "receive").map((selection) => selection.topicId),
+      subscribeTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "publish").map((selection) => selection.topicId)
+    })),
+    ...network.clientLibraryProfiles.map((profile) => ({
+      id: `project:${profile.id}`,
+      profileId: profile.id,
+      kind: "c-client" as const,
+      name: profile.name,
+      projectName: profile.projectName,
+      transport: profile.transport,
+      publishEndpoint: profile.publishEndpoint,
+      subscribeEndpoint: profile.subscribeEndpoint,
+      publishTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "receive").map((selection) => selection.topicId),
+      subscribeTopicIds: profile.topicSelections.filter((selection) => selection.direction !== "publish").map((selection) => selection.topicId)
+    }))
+  ];
+  const typeById = new Map(types.map((type) => [type.id, type]));
+  const publishersByTopic = new Map<string, typeof participants>();
+  const subscribersByTopic = new Map<string, typeof participants>();
+  const flows: WorkspaceProjectTopologyView["flows"] = [];
+  const issues: WorkspaceProjectTopologyView["issues"] = [];
+
+  const addParticipantByTopic = (index: Map<string, typeof participants>, topicId: string, participant: typeof participants[number]): void => {
+    const current = index.get(topicId);
+    if (current) current.push(participant);
+    else index.set(topicId, [participant]);
+  };
+  for (const participant of participants) {
+    for (const topicId of new Set(participant.publishTopicIds)) addParticipantByTopic(publishersByTopic, topicId, participant);
+    for (const topicId of new Set(participant.subscribeTopicIds)) addParticipantByTopic(subscribersByTopic, topicId, participant);
+  }
+
+  if (participants.length === 0) {
+    issues.push({ id: "project-topology:no-project", kind: "no-project", message: "尚未创建项目配置；网络拓扑将在项目选择发布/订阅 DataContract 后自动出现。", projectIds: [] });
+  }
+
+  for (const contract of network.topics) {
+    const publishers = publishersByTopic.get(contract.id) ?? [];
+    const subscribers = subscribersByTopic.get(contract.id) ?? [];
+    if (publishers.length === 0 && subscribers.length > 0) {
+      issues.push({ id: `project-topology:no-publisher:${contract.id}`, kind: "no-publisher", message: `${contract.name} 有订阅项目，但没有发布项目。`, contractId: contract.id, projectIds: subscribers.map((item) => item.id) });
+    }
+    if (subscribers.length === 0 && publishers.length > 0) {
+      issues.push({ id: `project-topology:no-subscriber:${contract.id}`, kind: "no-subscriber", message: `${contract.name} 有发布项目，但没有订阅项目。`, contractId: contract.id, projectIds: publishers.map((item) => item.id) });
+    }
+    const type = typeById.get(contract.typeId);
+    const payloadSize = protocolPayloadSize(type);
+    const estimatedBandwidthBps = payloadSize === undefined ? 0 : payloadSize * 1000 / contract.publicationPeriodMs;
+    for (const publisher of publishers) {
+      for (const subscriber of subscribers) {
+        const requiresBridge = publisher.transport !== subscriber.transport;
+        const id = `project-flow:${publisher.profileId}:${subscriber.profileId}:${contract.id}`;
+        flows.push({
+          id,
+          contractId: contract.id,
+          contractName: contract.name,
+          topicPath: contract.topicPath,
+          typeId: contract.typeId,
+          typeName: type?.qualifiedName,
+          publisherProjectId: publisher.id,
+          publisherProjectName: publisher.name,
+          subscriberProjectId: subscriber.id,
+          subscriberProjectName: subscriber.name,
+          transport: requiresBridge ? `${publisher.transport} → ${subscriber.transport}` : publisher.transport,
+          publicationPeriodMs: contract.publicationPeriodMs,
+          payloadSize,
+          estimatedBandwidthBps,
+          requiresBridge
+        });
+        if (requiresBridge) {
+          issues.push({ id: `project-topology:bridge:${id}`, kind: "transport-bridge", message: `${publisher.name} 与 ${subscriber.name} 对 ${contract.name} 使用不同传输，需要桥接适配器。`, contractId: contract.id, projectIds: [publisher.id, subscriber.id] });
+        }
+      }
+    }
+  }
+
+  return { participants, flows, issues };
+}
+
 function enrichNetworkMap(network: WorkspaceNetworkMapView, types: WorkspaceTypeView[]): WorkspaceNetworkMapView {
   const typeById = new Map(types.map((type) => [type.id, type]));
+  const enrichedTopics = network.topics.map((topic) => {
+    const type = typeById.get(topic.typeId);
+    const diagnostics = protocolGenerationDiagnostics(type);
+    return {
+      ...topic,
+      protocolName: type?.qualifiedName,
+      schemaHash: type ? protocolSchemaHash(type) : undefined,
+      eligible: diagnostics.length === 0,
+      diagnostics
+    };
+  });
+  const topicById = new Map(enrichedTopics.map((topic) => [topic.id, topic]));
   const nodeById = new Map(network.nodes.map((node) => [node.id, node]));
   const enrichedNodes = network.nodes.map((node) => ({
     ...node,
@@ -991,6 +1650,8 @@ function enrichNetworkMap(network: WorkspaceNetworkMapView, types: WorkspaceType
     return {
       ...binding,
       protocolName: type?.qualifiedName,
+      topicName: binding.topicId ? topicById.get(binding.topicId)?.name : undefined,
+      topicPath: binding.topicId ? topicById.get(binding.topicId)?.topicPath : undefined,
       linkName: enrichedLinkById.get(binding.linkId)?.name,
       payloadSize,
       estimatedBandwidthBps
@@ -1016,11 +1677,25 @@ function enrichNetworkMap(network: WorkspaceNetworkMapView, types: WorkspaceType
     }
   }
 
+  const gatewayProfiles = network.gatewayProfiles.map((profile) => ({
+    ...profile,
+    nodeName: profile.nodeId ? nodeById.get(profile.nodeId)?.name : undefined
+  }));
+  const clientLibraryProfiles = network.clientLibraryProfiles.map((profile) => ({
+    ...profile,
+    nodeName: profile.nodeId ? nodeById.get(profile.nodeId)?.name : undefined
+  }));
+  const ontologySource = { ...network, nodes: enrichedNodes, links: enrichedLinks, bindings: enrichedBindings, topics: enrichedTopics, gatewayProfiles, clientLibraryProfiles };
   return {
     ...network,
     nodes: enrichedNodes,
     links: enrichedLinks,
-    bindings: enrichedBindings
+    bindings: enrichedBindings,
+    topics: enrichedTopics,
+    gatewayProfiles,
+    clientLibraryProfiles,
+    projectTopology: buildProjectTopology(ontologySource, types),
+    ontology: buildProtocolOntology(ontologySource, types)
   };
 }
 
@@ -1032,7 +1707,7 @@ async function collectSourceNotes(types: WorkspaceTypeView[]): Promise<SourceNot
   async function linesFor(file: string): Promise<string[]> {
     const cached = contentByFile.get(file);
     if (cached) return cached;
-    const lines = (await fs.readFile(file, "utf8")).split(/\r?\n/);
+    const lines = (await readHeaderSource(file)).content.split(/\r?\n/);
     contentByFile.set(file, lines);
     return lines;
   }
@@ -1513,8 +2188,8 @@ function detectEnumUnderlyingType(content: string, lineNumber: number, enumName:
   const lines = content.split(/\r?\n/);
   const escapedName = escapeRegExp(enumName);
   const window = lines.slice(Math.max(0, lineNumber - 1), Math.min(lines.length, lineNumber + 4)).join(" ");
-  const match = window.match(new RegExp(`\\benum\\s+(?:class\\s+)?${escapedName}\\s*:\\s*([^\\s\\{]+)`));
-  return match?.[1]?.trim();
+  const match = window.match(new RegExp(`\\benum\\s+(?:class\\s+)?${escapedName}\\s*:\\s*([^\\{]+?)\\s*\\{`));
+  return match?.[1]?.trim().replace(/\s+/g, " ");
 }
 
 function stripCommentsPreserveLines(content: string): string {
@@ -1525,6 +2200,25 @@ function stripCommentsPreserveLines(content: string): string {
 
 function countOccurrences(value: string, char: string): number {
   return [...value].filter((item) => item === char).length;
+}
+
+function structCandidateName(declarationPrefix: string): string | undefined {
+  const normalized = declarationPrefix
+    .replace(/\[\[[\s\S]*?\]\]/g, " ")
+    .replace(/\b(?:alignas|__declspec)\s*\([^()]*\)/g, " ")
+    .replace(/\b__attribute__\s*\(\([^)]*\)\)/g, " ")
+    .replace(/\bfinal\b/g, " ")
+    .trim();
+  if (!normalized || /[*&=\[\],]/.test(normalized)) return undefined;
+  const tokens = normalized.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+  if (tokens.length === 1) return tokens[0];
+  // Export macros commonly appear between `struct` and its name. Only accept
+  // multiple tokens when every prefix token looks like a macro, otherwise a
+  // declaration such as `struct Packet value;` would incorrectly add `value`.
+  if (tokens.length > 1 && tokens.slice(0, -1).every((token) => /^[A-Z_][A-Z0-9_]*$/.test(token))) {
+    return tokens[tokens.length - 1];
+  }
+  return undefined;
 }
 
 function sourceScopesAtLine(content: string, targetLine: number): string[] {
@@ -1541,8 +2235,9 @@ function sourceScopesAtLine(content: string, targetLine: number): string[] {
       }
     }
     if (index + 1 < targetLine) {
-      for (const match of line.matchAll(/\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:final\s*)?\{/g)) {
-        stack.push({ name: match[1], depth: braceDepth + 1 });
+      for (const match of line.matchAll(/\bstruct\s+([^{};:]*?)\s*\{/g)) {
+        const name = structCandidateName(match[1]);
+        if (name) stack.push({ name, depth: braceDepth + 1 });
       }
     }
     if (index + 1 >= targetLine) break;
@@ -1554,8 +2249,9 @@ function sourceScopesAtLine(content: string, targetLine: number): string[] {
 function extractAstDumpCandidateNames(content: string): string[] {
   const withoutLineComments = stripCommentsPreserveLines(content);
   const names = new Set<string>();
-  for (const match of withoutLineComments.matchAll(/\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?=[\{:;])/g)) {
-    names.add(match[1]);
+  for (const match of withoutLineComments.matchAll(/\bstruct\s+([^{};:]*?)(?=\s*[:{;])/g)) {
+    const name = structCandidateName(match[1]);
+    if (name) names.add(name);
   }
   for (const match of withoutLineComments.matchAll(/\benum\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?=[:\{])/g)) {
     names.add(match[1]);
@@ -1590,9 +2286,11 @@ function unsupportedSourcePolicy(content: string, header: string): {
     excludedTypeNames.add(match[1]);
     add(match.index, `模板类型 ${match[1]} 超出 MVP 可编辑协议范围，已保留在源码视图但不会进入结构化 IR。`);
   }
-  for (const match of source.matchAll(/\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*:[^{;]+\{/g)) {
-    excludedTypeNames.add(match[1]);
-    add(match.index, `继承结构 ${match[1]} 超出 MVP 可编辑协议范围，已保留在源码视图但不会进入结构化 IR。`);
+  for (const match of source.matchAll(/\bstruct\s+([^{};:]*?)\s*:[^{;]+\{/g)) {
+    const name = structCandidateName(match[1]);
+    if (!name) continue;
+    excludedTypeNames.add(name);
+    add(match.index, `继承结构 ${name} 超出 MVP 可编辑协议范围，已保留在源码视图但不会进入结构化 IR。`);
   }
   for (const match of source.matchAll(/\bunion\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g)) {
     add(match.index, `union ${match[1]} 暂不支持结构化编辑，已保留在源码视图。`);
@@ -1637,6 +2335,43 @@ function diagnosticTouchesType(diagnostic: WorkspaceDiagnostic, type: WorkspaceT
   if (!diagnostic.line || !type.location?.line) return false;
   if (diagnostic.file && resolve(diagnostic.file).toLowerCase() !== resolve(type.file).toLowerCase()) return false;
   return diagnostic.line >= type.location.line && diagnostic.line <= declarationEndLine(content, type.location.line);
+}
+
+interface AstSourceLineRange {
+  file: string;
+  startLine: number;
+  endLine: number;
+}
+
+function collectAstMethodRanges(documents: AstNode[], workspaceRoot: string, header: string): AstSourceLineRange[] {
+  const methodKinds = new Set(["CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl", "CXXConversionDecl"]);
+  const ranges: AstSourceLineRange[] = [];
+  const visit = (node: AstNode): void => {
+    if (node.kind && methodKinds.has(node.kind)) {
+      const startLocation = node.range?.begin ?? node.loc;
+      const endLocation = node.range?.end ?? node.loc ?? startLocation;
+      const startLine = startLocation?.line ?? node.loc?.line;
+      const endLine = endLocation?.line ?? startLine;
+      if (startLine !== undefined) {
+        ranges.push({
+          file: resolveSourcePath(pathFromLocation(node.loc) ?? pathFromLocation(startLocation) ?? header, workspaceRoot, header),
+          startLine,
+          endLine: Math.max(startLine, endLine ?? startLine)
+        });
+      }
+    }
+    for (const child of node.inner ?? []) visit(child);
+  };
+  documents.forEach(visit);
+  return ranges;
+}
+
+function diagnosticTouchesMethod(diagnostic: WorkspaceDiagnostic, methodRanges: AstSourceLineRange[]): boolean {
+  if (!diagnostic.line) return false;
+  return methodRanges.some((range) => {
+    if (diagnostic.file && resolve(diagnostic.file).toLowerCase() !== resolve(range.file).toLowerCase()) return false;
+    return diagnostic.line! >= range.startLine && diagnostic.line! <= range.endLine;
+  });
 }
 
 function workspaceTypeDeclarationHeaders(files: WorkspaceFileView[]): Map<string, string> {
@@ -1843,9 +2578,12 @@ async function scanHeader(
         effectiveDiagnostics.forEach(emitDiagnostic);
         const documents = parseAstDumpDocuments(error.astOutput);
         astUnsupportedDiagnostics.push(...collectAstUnsupportedDiagnostics(documents, root, header));
+        const methodRanges = collectAstMethodRanges(documents, root, header);
         const recovered = collectAstDocumentTypes(documents, root, header, candidateName)
           .filter((type) => !policy.excludedTypeNames.has(type.name))
-          .filter((type) => !effectiveDiagnostics.some((diagnostic) => diagnosticTouchesType(diagnostic, type, content)));
+          .filter((type) => !effectiveDiagnostics.some((diagnostic) =>
+            diagnosticTouchesType(diagnostic, type, content) && !diagnosticTouchesMethod(diagnostic, methodRanges)
+          ));
         types.push(...recovered);
         stdout = "";
         break;
@@ -1878,7 +2616,9 @@ async function scanHeader(
 async function validateHeaderContent(root: string, header: string, content: string): Promise<void> {
   const clang = await findClang();
   const discovery = await discoverWorkspace(root);
-  const includeArgs = await clangCommonArgs(includeRootsForHeaders(root, [header, ...discovery.headers]));
+  const settings = await readWorkspaceSettings(root);
+  const includeSettings = await resolveAdditionalIncludeRoots(root, settings.additionalIncludePaths);
+  const includeArgs = await clangCommonArgs(includeRootsForHeaders(root, [header, ...discovery.headers], includeSettings.roots));
   const tempPath = join(dirname(header), `.${basename(header)}.${process.pid}.${Date.now()}.validate${extname(header) || ".hpp"}`);
   await fs.writeFile(tempPath, content, "utf8");
   try {
@@ -1930,43 +2670,149 @@ function parseClangDiagnostics(message: string, fallbackFile?: string): Workspac
   return diagnostics;
 }
 
-async function readFileView(path: string, root: string): Promise<WorkspaceFileView> {
-  const content = await fs.readFile(path, "utf8");
-  const includes = [...content.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map((match) => match[1]);
-  return { path, relativePath: relative(root, path).replaceAll("\\", "/"), includes, content, contentHash: contentHash(content) };
+interface HeaderIncludeDirective {
+  value: string;
+  quoted: boolean;
 }
 
-function headerDependencyFingerprints(root: string, files: WorkspaceFileView[], clang: string): Map<string, string> {
-  const headerByRelativePath = new Map(files.map((file) => [normalizeRelativePath(file.relativePath), file.path]));
-  const fileByPath = new Map(files.map((file) => [file.path, file]));
-  const dependencies = new Map(files.map((file) => [
-    file.path,
-    file.includes
-      .map((includeValue) => resolveInternalInclude(root, file.path, includeValue, headerByRelativePath))
-      .filter((value): value is string => Boolean(value))
-  ]));
+function parseHeaderIncludeDirectives(content: string): HeaderIncludeDirective[] {
+  return [...content.matchAll(/^\s*#\s*include\s*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)/gm)].map((match) => ({
+    value: match[1] ?? match[2],
+    quoted: Boolean(match[1])
+  }));
+}
 
-  return new Map(files.map((file) => {
-    const reachable = new Set<string>();
-    const stack = [file.path];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      if (reachable.has(current)) continue;
-      reachable.add(current);
-      for (const dependency of dependencies.get(current) ?? []) stack.push(dependency);
+async function readFileView(path: string, root: string): Promise<WorkspaceFileView> {
+  const source = await readHeaderSource(path);
+  const content = source.content;
+  const includes = parseHeaderIncludeDirectives(content).map((directive) => directive.value);
+  return {
+    path,
+    relativePath: relative(root, path).replaceAll("\\", "/"),
+    includes,
+    content,
+    contentHash: source.rawHash,
+    encoding: source.encoding
+  };
+}
+
+async function headerDependencyFingerprints(
+  root: string,
+  files: WorkspaceFileView[],
+  clang: string,
+  includeRoots: string[]
+): Promise<Map<string, string>> {
+  const fileByPath = new Map(files.map((file) => [file.path, file]));
+  const workspacePathByIdentity = new Map(files.map((file) => [resolve(file.path).toLowerCase(), file.path]));
+  const externalContentHashes = new Map<string, { path: string; hash: string }>();
+  const externalDependencyLoads = new Map<string, Promise<string[]>>();
+
+  async function resolveExistingInclude(sourcePath: string, includeValue: string, quoted: boolean): Promise<string | undefined> {
+    const candidates = [
+      ...(quoted ? [resolve(dirname(sourcePath), includeValue)] : []),
+      ...includeRoots.map((includeRoot) => resolve(includeRoot, includeValue))
+    ];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const normalized = resolve(candidate);
+      const identity = normalized.toLowerCase();
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      const workspacePath = workspacePathByIdentity.get(identity);
+      if (workspacePath) return workspacePath;
+      try {
+        if ((await fs.stat(normalized)).isFile()) return normalized;
+      } catch {
+        // System and compiler-provided headers are intentionally not fingerprinted here.
+      }
     }
+    return undefined;
+  }
+
+  function loadExternalDependencies(header: string): Promise<string[]> {
+    const normalized = resolve(header);
+    const identity = normalized.toLowerCase();
+    const existing = externalDependencyLoads.get(identity);
+    if (existing) return existing;
+    const load = (async () => {
+      try {
+        const source = await readHeaderSource(normalized);
+        const content = source.content;
+        externalContentHashes.set(identity, { path: normalized, hash: source.rawHash });
+        const dependencies: string[] = [];
+        for (const directive of parseHeaderIncludeDirectives(content)) {
+          const next = await resolveExistingInclude(normalized, directive.value, directive.quoted);
+          if (next) dependencies.push(next);
+        }
+        return dependencies;
+      } catch {
+        // Clang will report the missing or unreadable dependency with a source location.
+        return [];
+      }
+    })();
+    externalDependencyLoads.set(identity, load);
+    return load;
+  }
+
+  const resolvedDependencies = new Map(await Promise.all(files.map(async (file) => {
+    const internal: string[] = [];
+    const external: string[] = [];
+    for (const directive of parseHeaderIncludeDirectives(file.content)) {
+      const dependency = await resolveExistingInclude(file.path, directive.value, directive.quoted);
+      if (!dependency) continue;
+      const workspacePath = workspacePathByIdentity.get(resolve(dependency).toLowerCase());
+      if (workspacePath) internal.push(workspacePath);
+      else external.push(dependency);
+    }
+    return [file.path, { internal, external }] as const;
+  })));
+  const includeRootsSignature = includeRoots
+    .map((includeRoot) => resolve(includeRoot).toLowerCase())
+    .join("\n");
+  const fingerprints = await Promise.all(files.map(async (file) => {
+    const reachable = new Set<string>();
+    const externalReachable = new Set<string>();
+
+    async function visitDependency(header: string): Promise<void> {
+      const normalized = resolve(header);
+      const identity = normalized.toLowerCase();
+      const workspacePath = workspacePathByIdentity.get(identity);
+      if (workspacePath) {
+        if (reachable.has(workspacePath)) return;
+        reachable.add(workspacePath);
+        const dependencies = resolvedDependencies.get(workspacePath);
+        for (const dependency of dependencies?.internal ?? []) await visitDependency(dependency);
+        for (const dependency of dependencies?.external ?? []) await visitDependency(dependency);
+        return;
+      }
+      if (externalReachable.has(identity)) return;
+      externalReachable.add(identity);
+      for (const dependency of await loadExternalDependencies(normalized)) await visitDependency(dependency);
+    }
+
+    await visitDependency(file.path);
+    const externalEntries = [...externalReachable]
+      .map((identity) => {
+        const dependency = externalContentHashes.get(identity);
+        return dependency ? `external:${dependency.path.toLowerCase()}:${dependency.hash}` : `external:${identity}:missing`;
+      })
+      .sort((left, right) => left.localeCompare(right));
     const fingerprint = createHash("sha256")
       .update(HEADER_PARSER_CACHE_VERSION)
       .update("\0")
       .update(clang)
       .update("\0")
+      .update(includeRootsSignature)
+      .update("\0")
       .update([...reachable]
         .sort((left, right) => left.localeCompare(right))
         .map((path) => `${normalizeRelativePath(relative(root, path))}:${fileByPath.get(path)?.contentHash ?? "missing"}`)
+        .concat(externalEntries)
         .join("\n"))
       .digest("hex");
-    return [file.path, fingerprint];
+    return [file.path, fingerprint] as const;
   }));
+  return new Map(fingerprints);
 }
 
 function cachedHeaderEntry(header: string, fingerprint: string): { types: WorkspaceTypeView[]; diagnostics: WorkspaceDiagnostic[] } | undefined {
@@ -2007,13 +2853,16 @@ function readDirectoryView(path: string, root: string): WorkspaceDirectoryView {
 
 async function writeWorkspaceRecord(workspace: WorkspaceView): Promise<string> {
   const protocolRoot = join(workspace.rootPath, ".protocol");
-  const recordPath = join(protocolRoot, "workspace.json");
+  const recordPath = workspaceRecordPath(workspace.rootPath);
   const tempPath = join(protocolRoot, `workspace.${process.pid}.${Date.now()}.tmp`);
   const record = {
     schemaVersion: 1,
     workspace: {
       name: workspace.name,
       rootPath: workspace.rootPath
+    },
+    settings: {
+      additionalIncludePaths: workspace.additionalIncludePaths
     },
     scannedAt: new Date().toISOString(),
     index: workspace.index,
@@ -2081,6 +2930,8 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
   const stat = await fs.stat(root);
   if (!stat.isDirectory()) throw new Error("请选择工作区文件夹，而不是单个文件。");
 
+  const scanSettings = await readWorkspaceSettings(root);
+  const additionalIncludeRoots = await resolveAdditionalIncludeRoots(root, scanSettings.additionalIncludePaths);
   const discovery = await discoverWorkspace(root, options?.signal);
   const headers = discovery.headers;
   discardStaleHeaderCache(root, headers);
@@ -2101,7 +2952,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
     return file;
   });
   const contentByHeader = new Map(files.map((file) => [file.path, file.content]));
-  const diagnostics: WorkspaceView["diagnostics"] = [];
+  const diagnostics: WorkspaceView["diagnostics"] = [...additionalIncludeRoots.diagnostics];
   let scanner = "Clang AST";
   let types: WorkspaceTypeView[] = [];
   let cacheHits = 0;
@@ -2124,10 +2975,10 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
   } else {
     try {
       const clang = await findClang();
-      const includeRoots = includeRootsForHeaders(root, headers);
-      const dependencyFingerprints = headerDependencyFingerprints(root, files, clang);
+      const includeRoots = includeRootsForHeaders(root, headers, additionalIncludeRoots.roots);
+      const dependencyFingerprints = await headerDependencyFingerprints(root, files, clang, includeRoots);
       const recoveryHeaders = workspaceTypeDeclarationHeaders(files);
-      scanner = `Clang AST · ${workspaceIndex ? "SQLite Index · " : ""}${clang}`;
+      scanner = `Clang AST · ${workspaceIndex ? "SQLite Index · " : ""}${clang}${additionalIncludeRoots.roots.length > 0 ? ` · 补充依赖 ${additionalIncludeRoots.roots.length}` : ""}`;
       emitProgress(options, { phase: "parse", message: "正在启动 Clang AST 扫描…", current: 0, total: headers.length });
       let parsedHeaders = 0;
       const validResults = new Array<boolean>(headers.length).fill(false);
@@ -2136,8 +2987,22 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
         throwIfScanAborted(options?.signal);
         let usedCache = false;
         try {
+          const file = files[headerIndex];
+          if (file.encoding === "gb18030" || file.encoding === "unknown") {
+            const encodingDiagnostic: WorkspaceDiagnostic = {
+              severity: file.encoding === "unknown" ? "error" : "warning",
+              file: header,
+              message: file.encoding === "gb18030"
+                ? "检测到 GBK/GB18030 Header。源码已按原编码正确显示，但 Clang 仅接受 UTF-8；请在工作区设置中执行“批量转为 UTF-8”后重新扫描。"
+                : "Header 编码无法可靠识别，已跳过 Clang 解析；请先转换为 UTF-8。"
+            };
+            headerDiagnostics[headerIndex].push(encodingDiagnostic);
+            diagnostics.push(encodingDiagnostic);
+            const relativeHeader = file.relativePath;
+            return lastValidHeaderTypes(header) ?? workspaceIndex?.getLastValidHeaderTypes(relativeHeader) ?? [];
+          }
           const fingerprint = dependencyFingerprints.get(header) ?? contentHash(contentByHeader.get(header) ?? "");
-          const relativeHeader = files[headerIndex]?.relativePath ?? normalizeRelativePath(relative(root, header));
+          const relativeHeader = file.relativePath;
           const cached = cachedHeaderEntry(header, fingerprint) ?? workspaceIndex?.getHeaderEntry(relativeHeader, fingerprint);
           if (cached) {
             usedCache = true;
@@ -2153,7 +3018,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
             header,
             root,
             includeRoots,
-            contentByHeader.get(header) ?? await fs.readFile(header, "utf8"),
+            file.content,
             recoveryHeaders,
             (missingType, dependencyHeader) => headerDiagnostics[headerIndex].push({
               severity: "warning",
@@ -2263,6 +3128,7 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
   let workspace: WorkspaceView = {
     name: basename(root),
     rootPath: root,
+    additionalIncludePaths: scanSettings.additionalIncludePaths,
     directories,
     files,
     types,
@@ -2288,6 +3154,23 @@ export async function scanWorkspace(rootPath: string, options?: ScanWorkspaceOpt
 
   emitProgress(options, { phase: "done", message: `扫描完成：${files.length} Headers · ${types.length} Types`, current: 1, total: 1 });
   return validateWorkspaceContract(workspace);
+}
+
+export async function updateWorkspaceIncludePaths(input: UpdateWorkspaceIncludePathsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const rootStat = await fs.stat(root);
+  if (!rootStat.isDirectory()) throw new Error("请选择工作区文件夹，而不是单个文件。");
+  const configuredPaths = normalizeAdditionalIncludePaths(root, input.includePaths);
+  for (const configuredPath of configuredPaths) {
+    const target = resolve(isAbsolute(configuredPath) ? configuredPath : join(root, configuredPath));
+    try {
+      if (!(await fs.stat(target)).isDirectory()) throw new Error("不是目录");
+    } catch {
+      throw new Error(`补充依赖路径不存在或不是目录：${configuredPath}`);
+    }
+  }
+  await writeWorkspaceSettings(root, configuredPaths);
+  return scanWorkspace(root);
 }
 
 export function clearWorkspaceRuntimeCaches(): void {
@@ -2752,12 +3635,18 @@ async function resolveGitRepositoryContext(workspaceRoot: string): Promise<GitRe
   if (cached) return cached;
 
   const pending = (async (): Promise<GitRepositoryContext | null> => {
-    const repositoryRoot = await git(root, ["rev-parse", "--show-toplevel"], { allowFailure: true });
+    const [repositoryRoot, workspacePrefix] = await Promise.all([
+      git(root, ["rev-parse", "--show-toplevel"], { allowFailure: true }),
+      git(root, ["rev-parse", "--show-prefix"], { allowFailure: true })
+    ]);
     if (!repositoryRoot) return null;
     const resolvedRepositoryRoot = resolve(repositoryRoot);
+    const gitRelativePath = workspacePrefix === null
+      ? await gitWorkspacePathspec(root, resolvedRepositoryRoot)
+      : normalizeGitPath(workspacePrefix).replace(/\/+$/, "") || ".";
     return {
       repositoryRoot: resolvedRepositoryRoot,
-      workspaceRelativePath: await gitWorkspacePathspec(root, resolvedRepositoryRoot)
+      workspaceRelativePath: gitRelativePath
     };
   })();
   gitRepositoryContextCache.set(cacheKey, pending);
@@ -3561,11 +4450,54 @@ export async function createHeader(input: CreateHeaderInput): Promise<WorkspaceV
   return scanWorkspace(root);
 }
 
+export async function convertWorkspaceHeadersToUtf8(
+  input: ConvertWorkspaceHeadersToUtf8Input
+): Promise<WorkspaceEncodingConversionResult> {
+  const root = resolve(input.workspaceRoot);
+  const stat = await fs.stat(root);
+  if (!stat.isDirectory()) throw new Error("请选择工作区文件夹，而不是单个文件。");
+  const discovery = await discoverWorkspace(root);
+  const convertedPaths: string[] = [];
+  const failed: WorkspaceEncodingConversionResult["failed"] = [];
+  let skippedCount = 0;
+
+  for (const header of discovery.headers) {
+    const relativePath = normalizeRelativePath(relative(root, header));
+    try {
+      const source = await readHeaderSource(header);
+      if (source.encoding === "utf8") {
+        skippedCount += 1;
+        continue;
+      }
+      if (source.encoding === "unknown") {
+        failed.push({ relativePath, message: "编码无法可靠识别，未修改文件。" });
+        continue;
+      }
+      const currentHash = contentHash(await fs.readFile(header));
+      if (currentHash !== source.rawHash) {
+        failed.push({ relativePath, message: "转换前文件已被外部修改，已跳过以避免覆盖。" });
+        continue;
+      }
+      await atomicWriteFile(header, source.content);
+      convertedPaths.push(relativePath);
+    } catch (error) {
+      failed.push({ relativePath, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  return {
+    workspace: await scanWorkspace(root),
+    convertedPaths,
+    skippedCount,
+    failed
+  };
+}
+
 export async function createStruct(input: CreateStructInput): Promise<WorkspaceView> {
   const root = resolve(input.workspaceRoot);
   const header = assertWorkspaceFile(root, input.headerPath);
   const structName = sanitizeCppIdentifier(input.structName, "结构体名称");
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   if (new RegExp(`\\bstruct\\s+${structName}\\b`).test(content)) throw new Error(`结构体已存在：${structName}`);
   const insertion = `\n${renderStructDeclaration(structName)}\n`;
   const namespaceMarker = content.match(/\n}\s*\/\/\s*namespace\s+[A-Za-z0-9_:]+\s*(?=\n|$)/);
@@ -3581,7 +4513,7 @@ export async function createEnum(input: CreateEnumInput): Promise<WorkspaceView>
   const root = resolve(input.workspaceRoot);
   const header = assertWorkspaceFile(root, input.headerPath);
   const enumName = sanitizeCppIdentifier(input.enumName, "枚举名称");
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   if (new RegExp(`\\benum\\s+(?:class\\s+)?${enumName}\\b`).test(content)) throw new Error(`枚举已存在：${enumName}`);
   const insertion = `\n${renderEnumDeclaration(enumName)}\n`;
   const namespaceMarker = content.match(/\n}\s*\/\/\s*namespace\s+[A-Za-z0-9_:]+\s*(?=\n|$)/);
@@ -3634,10 +4566,12 @@ export async function updateHeaderContent(input: UpdateHeaderContentInput): Prom
   const root = resolve(input.workspaceRoot);
   const header = assertWorkspaceFile(root, input.headerPath);
   if (!HEADER_EXTENSIONS.has(extname(header).toLowerCase())) throw new Error("只能编辑 Header 文件内容。");
+  const currentSource = await readHeaderSource(header);
+  if (currentSource.encoding !== "utf8") {
+    throw new Error("当前 Header 不是无 BOM UTF-8 编码。请先在工作区设置中执行“批量转为 UTF-8”，再保存源码。");
+  }
   if (input.expectedHash) {
-    const currentContent = await fs.readFile(header, "utf8");
-    const currentHash = contentHash(currentContent);
-    if (currentHash !== input.expectedHash) {
+    if (currentSource.rawHash !== input.expectedHash) {
       throw new Error("Header 已被外部修改，已取消保存以避免静默覆盖。请重新扫描后合并改动。");
     }
   }
@@ -3664,7 +4598,7 @@ export async function updateHeaderIncludes(input: UpdateHeaderIncludesInput): Pr
   const graph = new Map<string, Set<string>>();
   for (const candidate of discovery.headers) {
     const from = includeReferenceForHeader(root, candidate);
-    const content = await fs.readFile(candidate, "utf8");
+    const content = await readEditableHeaderContent(candidate);
     const includes = [...content.matchAll(/^\s*#\s*include\s*"([^"]+)"/gm)]
       .map((match) => resolveInternalInclude(root, candidate, match[1], headerByRelativePath))
       .filter((target): target is string => Boolean(target))
@@ -3677,7 +4611,7 @@ export async function updateHeaderIncludes(input: UpdateHeaderIncludesInput): Pr
     }
   }
 
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const nextContent = rewriteInternalIncludes(content, includeReferences, headerByRelativePath);
   await validateHeaderContent(root, header, nextContent);
   await atomicWriteFile(header, nextContent);
@@ -3695,7 +4629,7 @@ export async function renameStruct(input: RenameStructInput): Promise<WorkspaceV
     throw new Error(`结构体已存在：${structName}`);
   }
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = structPattern(targetType.name);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
@@ -3711,7 +4645,7 @@ export async function deleteStruct(input: DeleteStructInput): Promise<WorkspaceV
   if (!targetType) throw new Error("未找到要删除的数据结构。");
   if (targetType.kind !== "struct") throw new Error("当前仅支持删除 struct。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = new RegExp(`\\n?struct\\s+${targetType.name}\\s*\\{[\\s\\S]*?\\n\\s*\\};\\n?`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
@@ -3731,7 +4665,7 @@ export async function renameEnum(input: RenameEnumInput): Promise<WorkspaceView>
     throw new Error(`类型已存在：${enumName}`);
   }
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = enumPattern(targetType.name);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 enum ${targetType.name} 的受控编辑区域。`);
@@ -3747,7 +4681,7 @@ export async function deleteEnum(input: DeleteEnumInput): Promise<WorkspaceView>
   if (!targetType) throw new Error("未找到要删除的枚举。");
   if (targetType.kind !== "enum") throw new Error("当前操作只支持 enum。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = new RegExp(`\\n?enum\\s+(?:class\\s+)?${targetType.name}[^\\{]*\\{[\\s\\S]*?\\n\\s*\\};\\n?`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 enum ${targetType.name} 的受控编辑区域。`);
@@ -3768,13 +4702,114 @@ export async function addField(input: AddFieldInput): Promise<WorkspaceView> {
   const initializer = sanitizeFieldInitializer(input.initializer);
   if (targetType.fields.some((field) => field.name === fieldName)) throw new Error(`字段已存在：${fieldName}`);
 
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
   const pattern = new RegExp(`(struct\\s+${targetType.name}\\s*\\{)([\\s\\S]*?)(\\n\\s*\\};)`);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
   const body = match[2].trimEnd();
-  const nextBody = `${body}\n  ${renderFieldDeclaration(fieldType, fieldName, initializer)}`;
+  const nextBody = `${body}${lineEnding}  ${renderFieldDeclaration(fieldType, fieldName, initializer)}`;
   const nextContent = `${content.slice(0, match.index)}${match[1]}${nextBody}${match[3]}${content.slice(match.index + match[0].length)}`;
+  await validateHeaderContent(root, header, nextContent);
+  await atomicWriteFile(header, nextContent);
+  return scanWorkspace(root);
+}
+
+function uniquePastedFieldName(name: string, usedNames: Set<string>): string {
+  if (!usedNames.has(name)) {
+    usedNames.add(name);
+    return name;
+  }
+  let suffix = 1;
+  while (true) {
+    const candidate = suffix === 1 ? `${name}Copy` : `${name}Copy${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    suffix += 1;
+  }
+}
+
+function inlineCopiedNote(note: string | undefined): string {
+  return note?.replace(/\r?\n/g, " ").trim() ?? "";
+}
+
+export async function pasteFields(input: PasteFieldsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  if (input.fields.length === 0) throw new Error("字段剪贴板为空。");
+  if (input.fields.length > 256) throw new Error("一次最多粘贴 256 个字段。");
+  const workspace = await scanWorkspace(root);
+  const targetType = workspace.types.find((type) => type.id === input.typeId);
+  if (!targetType || targetType.kind !== "struct") throw new Error("只能向 struct 粘贴字段。");
+  const header = assertWorkspaceFile(root, targetType.file);
+  const usedNames = new Set(targetType.fields.map((field) => field.name));
+  const declarations = input.fields.map((field) => {
+    const fieldType = sanitizeCppType(field.fieldType);
+    const baseName = sanitizeCppIdentifier(field.fieldName, "字段名称");
+    const fieldName = uniquePastedFieldName(baseName, usedNames);
+    const initializer = sanitizeFieldInitializer(field.initializer);
+    const note = inlineCopiedNote(field.note);
+    return `  ${renderFieldDeclaration(fieldType, fieldName, initializer)}${note ? ` // ${note}` : ""}`;
+  });
+
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
+  const pattern = new RegExp(`(struct\\s+${targetType.name}\\s*\\{)([\\s\\S]*?)(\\n\\s*\\};)`);
+  const match = pattern.exec(content);
+  if (!match) throw new Error(`无法在 Header 中定位 struct ${targetType.name} 的受控编辑区域。`);
+  const body = match[2].trimEnd();
+  const nextBody = `${body}${declarations.map((declaration) => `${lineEnding}${declaration}`).join("")}`;
+  const nextContent = `${content.slice(0, match.index)}${match[1]}${nextBody}${match[3]}${content.slice(match.index + match[0].length)}`;
+  await validateHeaderContent(root, header, nextContent);
+  await atomicWriteFile(header, nextContent);
+  return scanWorkspace(root);
+}
+
+export async function reorderFields(input: ReorderFieldsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const targetType = workspace.types.find((type) => type.id === input.typeId);
+  if (!targetType || targetType.kind !== "struct") throw new Error("只能调整 struct 字段顺序。");
+  const currentFields = [...targetType.fields].sort((left, right) => (left.location?.line ?? 0) - (right.location?.line ?? 0));
+  assertExactOrder(currentFields.map((field) => field.id), input.orderedFieldIds, "字段");
+  if (currentFields.every((field, index) => field.id === input.orderedFieldIds[index])) return workspace;
+
+  const header = assertWorkspaceFile(root, targetType.file);
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
+  const lines = content.split(/\r?\n/);
+  const blocks = currentFields.map((field) => fieldSourceBlock(lines, field));
+  const nextContent = replaceBlocksInSlots(lines, blocks, input.orderedFieldIds).join(lineEnding);
+  await validateHeaderContent(root, header, nextContent);
+  await atomicWriteFile(header, nextContent);
+  return scanWorkspace(root);
+}
+
+export async function reorderStructs(input: ReorderStructsInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const header = assertWorkspaceFile(root, input.headerPath);
+  const workspace = await scanWorkspace(root);
+  const currentStructs = workspace.types
+    .filter((type) => type.kind === "struct" && resolve(type.file).toLowerCase() === header.toLowerCase())
+    .sort((left, right) => (left.location?.line ?? 0) - (right.location?.line ?? 0));
+  assertExactOrder(currentStructs.map((type) => type.id), input.orderedStructIds, "结构体");
+  if (currentStructs.every((type, index) => type.id === input.orderedStructIds[index])) return workspace;
+
+  const byId = new Map(currentStructs.map((type) => [type.id, type]));
+  for (let index = 0; index < currentStructs.length; index += 1) {
+    const desired = byId.get(input.orderedStructIds[index]);
+    if (!desired) throw new Error("无法找到要移动的结构体。");
+    if (desired.pack !== currentStructs[index].pack) {
+      throw new Error("目标位置使用了不同的 #pragma pack；为避免改变 ABI，已取消结构体排序。");
+    }
+  }
+
+  const content = await readEditableHeaderContent(header);
+  const lineEnding = sourceLineEnding(content);
+  const lines = content.split(/\r?\n/);
+  const blocks = currentStructs.map((type) => structSourceBlock(lines, type));
+  const nextContent = replaceBlocksInSlots(lines, blocks, input.orderedStructIds).join(lineEnding);
   await validateHeaderContent(root, header, nextContent);
   await atomicWriteFile(header, nextContent);
   return scanWorkspace(root);
@@ -3796,7 +4831,7 @@ async function findEditableField(root: string, typeId: string, fieldId: string):
   if (!targetField) throw new Error("未找到要编辑的字段。");
   if (!targetField.location?.line) throw new Error("该字段缺少源码位置，暂不能受控编辑。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const lines = content.split(/\r?\n/);
   const lineIndex = targetField.location.line - 1;
   const line = lines[lineIndex] ?? "";
@@ -3848,7 +4883,7 @@ async function findEditableEnumValue(root: string, typeId: string, valueId: stri
   if (!targetValue) throw new Error("未找到要编辑的枚举项。");
   if (!targetValue.location?.line) throw new Error("该枚举项缺少源码位置，暂不能受控编辑。");
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const lines = content.split(/\r?\n/);
   const lineIndex = targetValue.location.line - 1;
   const line = lines[lineIndex] ?? "";
@@ -3867,7 +4902,7 @@ export async function addEnumValue(input: AddEnumValueInput): Promise<WorkspaceV
   const valueName = sanitizeCppIdentifier(input.valueName, "枚举项名称");
   if (targetType.values.some((value) => value.name === valueName)) throw new Error(`枚举项已存在：${valueName}`);
   const header = assertWorkspaceFile(root, targetType.file);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const pattern = enumBlockPattern(targetType.name);
   const match = pattern.exec(content);
   if (!match) throw new Error(`无法在 Header 中定位 enum ${targetType.name} 的受控编辑区域。`);
@@ -3984,18 +5019,204 @@ function protocolBindingFromInput(input: CreateProtocolBindingInput | UpdateProt
   if (!PROTOCOL_BINDING_CRITICALITIES.has(criticality)) throw new Error("未知的协议绑定关键等级。");
   if (!network.links.some((link) => link.id === input.linkId)) throw new Error("协议绑定所属链路不存在。");
   if (!workspace.types.some((type) => type.id === input.typeId)) throw new Error("协议绑定引用的协议类型不存在。");
+  const topicId = cleanOptionalText(input.topicId);
+  const topic = topicId ? network.topics.find((item) => item.id === topicId) : undefined;
+  if (topicId && !topic) throw new Error("协议绑定引用的 Topic 不存在。");
+  if (topic && topic.typeId !== input.typeId) throw new Error("Topic 和协议绑定必须引用同一种协议类型。");
   return {
     id,
     name: cleanRequiredText(input.name, "协议绑定名称"),
     linkId: input.linkId,
     typeId: input.typeId,
+    topicId,
     dataName: cleanOptionalText(input.dataName),
     frequencyHz: normalizeNonNegativeNumber(input.frequencyHz ?? 0, "发送频率") ?? 0,
-    batchSize: normalizePositiveInteger(input.batchSize ?? 1, 1, "批量大小"),
-    peakMultiplier: normalizePositiveNumber(input.peakMultiplier ?? 1, 1, "峰值倍数"),
+    batchSize: normalizePositiveInteger(input.batchSize ?? 1, "批量大小"),
+    peakMultiplier: normalizePositiveNumber(input.peakMultiplier ?? 1, "峰值倍数"),
     criticality,
     notes: cleanOptionalText(input.notes),
     estimatedBandwidthBps: 0
+  };
+}
+
+function dataContractSemanticKey(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+function topicFromInput(input: CreateTopicInput | UpdateTopicInput, id: string, network: WorkspaceNetworkMapView, workspace: WorkspaceView): WorkspaceTopicView {
+  const name = cleanRequiredText(input.name, "DataContract 名称");
+  const topicPath = cleanRequiredText(input.topicPath, "Topic 路径");
+  if (/\s/.test(topicPath)) throw new Error("Topic 路径不能包含空白字符。");
+  if (network.topics.some((topic) => topic.id !== id && topic.topicPath === topicPath)) throw new Error(`Topic 路径已存在：${topicPath}`);
+  const type = workspace.types.find((item) => item.id === input.typeId);
+  if (!type) throw new Error("Topic 引用的协议类型不存在。");
+  const matchMode = input.matchMode ?? "exact";
+  const wireFormat = input.wireFormat ?? "protovault-framed-v1";
+  const overflowPolicy = input.overflowPolicy ?? "latest";
+  const status = input.status ?? "draft";
+  const compatibility = input.compatibility ?? "exact";
+  const semanticName = cleanRequiredText(input.semanticName ?? name, "DataContract 语义名称");
+  const semanticKey = dataContractSemanticKey(semanticName);
+  const duplicateSemanticContract = network.topics.find((topic) => topic.id !== id
+    && topic.status !== "deprecated"
+    && topic.typeId === type.id
+    && dataContractSemanticKey(topic.semanticName) === semanticKey);
+  if (duplicateSemanticContract && input.supersedesContractId !== duplicateSemanticContract.id) {
+    throw new Error(`数据结构已绑定同语义 DataContract：${duplicateSemanticContract.name} v${duplicateSemanticContract.contractVersion}。请复用现有契约、基于它创建新版本，或明确使用不同的语义名称。`);
+  }
+  const contractVersion = cleanRequiredText(input.contractVersion ?? "0.1.0", "DataContract 版本");
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(contractVersion)) throw new Error("DataContract 版本必须使用 SemVer，例如 1.2.0 或 2.0.0-rc.1。");
+  if (!DATA_CONTRACT_STATUSES.has(status)) throw new Error("未知的 DataContract 状态。");
+  if (!DATA_CONTRACT_COMPATIBILITIES.has(compatibility)) throw new Error("未知的 DataContract 兼容策略。");
+  if (!TOPIC_MATCH_MODES.has(matchMode)) throw new Error("未知的 Topic 匹配方式。");
+  if (!TOPIC_WIRE_FORMATS.has(wireFormat)) throw new Error("未知的 Topic Wire Format。");
+  if (!TOPIC_OVERFLOW_POLICIES.has(overflowPolicy)) throw new Error("未知的 Topic 队列溢出策略。");
+  const queueDepth = normalizePositiveInteger(input.queueDepth ?? 1, "Topic 队列深度");
+  if (queueDepth > 1_000_000) throw new Error("Topic 队列深度不能超过 1000000。");
+  const diagnostics = protocolGenerationDiagnostics(type);
+  const publicationPeriodMs = normalizePositiveInteger(input.publicationPeriodMs ?? 1000, "定时发布周期");
+  const cacheTtlMs = normalizeNonNegativeInteger(input.cacheTtlMs ?? 0, 0, "缓存有效期");
+  const owner = cleanOptionalText(input.owner);
+  if ((status === "review" || status === "approved") && !owner) throw new Error("进入 review/approved 前必须填写 DataContract Owner。");
+  if (status === "approved" && diagnostics.length > 0) throw new Error(`DataContract 无法批准：${diagnostics.join("；")}`);
+  const supersedesContractId = cleanOptionalText(input.supersedesContractId);
+  if (supersedesContractId && supersedesContractId === id) throw new Error("DataContract 不能 supersede 自身。");
+  if (supersedesContractId && !network.topics.some((topic) => topic.id === supersedesContractId)) throw new Error("supersedes 引用的 DataContract 不存在。");
+  return {
+    id,
+    name,
+    topicPath,
+    typeId: type.id,
+    semanticName,
+    contractVersion,
+    status,
+    compatibility,
+    owner,
+    unitSystem: cleanOptionalText(input.unitSystem),
+    coordinateFrame: cleanOptionalText(input.coordinateFrame),
+    timeSemantics: cleanOptionalText(input.timeSemantics),
+    publicationPeriodMs,
+    cacheTtlMs,
+    supersedesContractId,
+    protocolName: type.qualifiedName,
+    matchMode,
+    wireFormat,
+    queueDepth,
+    overflowPolicy,
+    schemaHash: protocolSchemaHash(type),
+    eligible: diagnostics.length === 0,
+    diagnostics,
+    notes: cleanOptionalText(input.notes)
+  };
+}
+
+function assertDataContractEditAllowed(current: WorkspaceTopicView, next: WorkspaceTopicView): void {
+  const transitions: Record<DataContractStatus, DataContractStatus[]> = {
+    draft: ["draft", "review"],
+    review: ["draft", "review", "approved"],
+    approved: ["approved", "deprecated"],
+    deprecated: ["deprecated"]
+  };
+  if (!transitions[current.status].includes(next.status)) throw new Error(`DataContract 状态不能从 ${current.status} 直接变为 ${next.status}。`);
+  if (current.status === "draft" || next.status === "draft") return;
+  const editableMetadata = new Set(["status", "notes", "eligible", "diagnostics", "protocolName", "schemaHash"]);
+  const changed = Object.keys(current).filter((key) => !editableMetadata.has(key) && JSON.stringify(current[key as keyof WorkspaceTopicView]) !== JSON.stringify(next[key as keyof WorkspaceTopicView]));
+  if (changed.length > 0) {
+    throw new Error(`DataContract 进入 review 后内容冻结（变更字段：${changed.join(", ")}）。请回退到 draft；approved/deprecated 契约需要创建新版本并设置 supersedes。`);
+  }
+}
+
+function gatewayProfileFromInput(
+  input: CreateGatewayProfileInput | UpdateGatewayProfileInput,
+  id: string,
+  network: WorkspaceNetworkMapView
+): WorkspaceGatewayProfileView {
+  const projectName = cleanRequiredText(input.projectName, "Gateway 工程名称");
+  const dllName = cleanRequiredText(input.dllName, "处理 DLL 名称");
+  const cppNamespace = cleanRequiredText(input.cppNamespace, "C++ namespace");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(projectName)) throw new Error("Gateway 工程名称必须是合法的 CMake 标识符。");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(dllName)) throw new Error("处理 DLL 名称必须是合法的 CMake 标识符。");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$/.test(cppNamespace)) throw new Error("C++ namespace 必须由合法标识符和 :: 组成。");
+  const nodeId = cleanOptionalText(input.nodeId);
+  if (nodeId && !network.nodes.some((node) => node.id === nodeId)) throw new Error("Gateway Profile 引用的节点不存在。");
+  const integrationMode = input.integrationMode ?? "package";
+  const gatewayMode = input.gatewayMode ?? "communication-only";
+  if (!JOSIM_INTEGRATION_MODES.has(integrationMode)) throw new Error("未知的 JOSim 集成方式。");
+  if (!GATEWAY_MODES.has(gatewayMode)) throw new Error("未知的 Gateway 运行模式。");
+  const seen = new Set<string>();
+  const topicSelections = input.topicSelections.map((selection) => {
+    if (!network.topics.some((topic) => topic.id === selection.topicId)) throw new Error("Gateway Profile 引用了不存在的 Topic。");
+    if (!GATEWAY_TOPIC_DIRECTIONS.has(selection.direction)) throw new Error("未知的 Topic 方向。");
+    if (seen.has(selection.topicId)) throw new Error("同一个 Topic 不能在一个 Profile 中重复选择。");
+    seen.add(selection.topicId);
+    return { topicId: selection.topicId, direction: selection.direction };
+  });
+  const workerThreads = normalizePositiveInteger(input.workerThreads ?? 1, "Gateway 工作线程数");
+  if (workerThreads > 64) throw new Error("Gateway 工作线程数不能超过 64。");
+  return {
+    id,
+    name: cleanRequiredText(input.name, "Gateway Profile 名称"),
+    nodeId,
+    projectName,
+    dllName,
+    cppNamespace,
+    outputDirectory: cleanRequiredText(input.outputDirectory, "输出目录").replaceAll("\\", "/"),
+    josimRoot: cleanRequiredText(input.josimRoot, "JOSim 根目录"),
+    integrationMode,
+    gatewayMode,
+    subscriberName: cleanRequiredText(input.subscriberName, "订阅者名称"),
+    workerThreads,
+    topicSelections,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function clientLibraryProfileFromInput(
+  input: CreateClientLibraryProfileInput | UpdateClientLibraryProfileInput,
+  id: string,
+  network: WorkspaceNetworkMapView
+): WorkspaceClientLibraryProfileView {
+  const projectName = cleanRequiredText(input.projectName, "C 客户端工程名称");
+  const libraryName = cleanRequiredText(input.libraryName, "C 客户端库名称");
+  const apiPrefix = cleanRequiredText(input.apiPrefix, "C API 前缀");
+  for (const [label, value] of [["工程名称", projectName], ["库名称", libraryName], ["API 前缀", apiPrefix]] as const) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw new Error(`${label}必须是合法的 C 标识符。`);
+  }
+  const nodeId = cleanOptionalText(input.nodeId);
+  if (nodeId && !network.nodes.some((node) => node.id === nodeId)) throw new Error("Client Library Profile 引用的节点不存在。");
+  const transport = input.transport ?? "zmq";
+  if (!CLIENT_TRANSPORT_KINDS.has(transport)) throw new Error("未知的客户端传输适配器。");
+  const publishMode = input.publishMode ?? "bind";
+  const subscribeMode = input.subscribeMode ?? "connect";
+  if (!TRANSPORT_ENDPOINT_MODES.has(publishMode) || !TRANSPORT_ENDPOINT_MODES.has(subscribeMode)) throw new Error("未知的传输端点模式。");
+  const seen = new Set<string>();
+  const topicSelections = input.topicSelections.map((selection) => {
+    const contract = network.topics.find((topic) => topic.id === selection.topicId);
+    if (!contract) throw new Error("Client Library Profile 引用了不存在的 DataContract。");
+    if (contract.status !== "approved") throw new Error(`DataContract ${contract.name} 尚未 approved，不能进入生成 Profile。`);
+    if (!GATEWAY_TOPIC_DIRECTIONS.has(selection.direction)) throw new Error("未知的 DataContract 方向。");
+    if (seen.has(selection.topicId)) throw new Error("同一个 DataContract 不能在一个 Profile 中重复选择。");
+    seen.add(selection.topicId);
+    return { topicId: selection.topicId, direction: selection.direction };
+  });
+  const ioThreads = normalizePositiveInteger(input.ioThreads ?? 1, "传输 I/O 线程数");
+  if (ioThreads > 64) throw new Error("传输 I/O 线程数不能超过 64。");
+  return {
+    id,
+    name: cleanRequiredText(input.name, "Client Library Profile 名称"),
+    nodeId,
+    projectName,
+    libraryName,
+    apiPrefix,
+    outputDirectory: cleanRequiredText(input.outputDirectory, "输出目录").replaceAll("\\", "/"),
+    transport,
+    publishEndpoint: cleanRequiredText(input.publishEndpoint, "发布端点"),
+    publishMode,
+    subscribeEndpoint: cleanRequiredText(input.subscribeEndpoint, "订阅端点"),
+    subscribeMode,
+    ioThreads,
+    topicSelections,
+    updatedAt: new Date().toISOString()
   };
 }
 
@@ -4035,6 +5256,8 @@ export async function deleteNetworkNode(input: DeleteNetworkNodeInput): Promise<
   if (!network.nodes.some((node) => node.id === input.nodeId)) throw new Error("未找到要删除的网络节点。");
   const removedLinkIds = new Set(network.links.filter((link) => link.fromNodeId === input.nodeId || link.toNodeId === input.nodeId).map((link) => link.id));
   network.nodes = network.nodes.filter((node) => node.id !== input.nodeId);
+  network.gatewayProfiles = network.gatewayProfiles.map((profile) => profile.nodeId === input.nodeId ? { ...profile, nodeId: undefined } : profile);
+  network.clientLibraryProfiles = network.clientLibraryProfiles.map((profile) => profile.nodeId === input.nodeId ? { ...profile, nodeId: undefined } : profile);
   network.links = network.links.filter((link) => !removedLinkIds.has(link.id));
   network.bindings = network.bindings.filter((binding) => !removedLinkIds.has(binding.linkId));
   await writeNetworkMap(root, network);
@@ -4098,6 +5321,135 @@ export async function deleteProtocolBinding(input: DeleteProtocolBindingInput): 
   return scanWorkspace(root);
 }
 
+export async function createTopic(input: CreateTopicInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const network = await readNetworkMap(root);
+  network.topics.push(topicFromInput(input, createNetworkId("topic"), network, workspace));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function updateTopic(input: UpdateTopicInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const network = await readNetworkMap(root);
+  const index = network.topics.findIndex((topic) => topic.id === input.topicId);
+  if (index < 0) throw new Error("未找到要更新的 Topic。");
+  const next = topicFromInput(input, input.topicId, network, workspace);
+  assertDataContractEditAllowed(network.topics[index], next);
+  network.topics[index] = next;
+  for (const binding of network.bindings) {
+    if (binding.topicId === input.topicId && binding.typeId !== input.typeId) binding.topicId = undefined;
+  }
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function deleteTopic(input: DeleteTopicInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  if (!network.topics.some((topic) => topic.id === input.topicId)) throw new Error("未找到要删除的 Topic。");
+  network.topics = network.topics.filter((topic) => topic.id !== input.topicId);
+  network.bindings = network.bindings.map((binding) => binding.topicId === input.topicId ? { ...binding, topicId: undefined } : binding);
+  network.gatewayProfiles = network.gatewayProfiles.map((profile) => ({
+    ...profile,
+    topicSelections: profile.topicSelections.filter((selection) => selection.topicId !== input.topicId)
+  }));
+  network.clientLibraryProfiles = network.clientLibraryProfiles.map((profile) => ({
+    ...profile,
+    topicSelections: profile.topicSelections.filter((selection) => selection.topicId !== input.topicId)
+  }));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function createGatewayProfile(input: CreateGatewayProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  network.gatewayProfiles.push(gatewayProfileFromInput(input, createNetworkId("gateway-profile"), network));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function updateGatewayProfile(input: UpdateGatewayProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  const index = network.gatewayProfiles.findIndex((profile) => profile.id === input.profileId);
+  if (index < 0) throw new Error("未找到要更新的 Gateway Profile。");
+  network.gatewayProfiles[index] = gatewayProfileFromInput(input, input.profileId, network);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function deleteGatewayProfile(input: DeleteGatewayProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  if (!network.gatewayProfiles.some((profile) => profile.id === input.profileId)) throw new Error("未找到要删除的 Gateway Profile。");
+  network.gatewayProfiles = network.gatewayProfiles.filter((profile) => profile.id !== input.profileId);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function createClientLibraryProfile(input: CreateClientLibraryProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  network.clientLibraryProfiles.push(clientLibraryProfileFromInput(input, createNetworkId("client-library-profile"), network));
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function updateClientLibraryProfile(input: UpdateClientLibraryProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  const index = network.clientLibraryProfiles.findIndex((profile) => profile.id === input.profileId);
+  if (index < 0) throw new Error("未找到要更新的 Client Library Profile。");
+  network.clientLibraryProfiles[index] = clientLibraryProfileFromInput(input, input.profileId, network);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function deleteClientLibraryProfile(input: DeleteClientLibraryProfileInput): Promise<WorkspaceView> {
+  const root = resolve(input.workspaceRoot);
+  const network = await readNetworkMap(root);
+  if (!network.clientLibraryProfiles.some((profile) => profile.id === input.profileId)) throw new Error("未找到要删除的 Client Library Profile。");
+  network.clientLibraryProfiles = network.clientLibraryProfiles.filter((profile) => profile.id !== input.profileId);
+  await writeNetworkMap(root, network);
+  return scanWorkspace(root);
+}
+
+export async function previewClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryGenerationPreview> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const profile = workspace.network.clientLibraryProfiles.find((item) => item.id === input.profileId);
+  if (!profile) throw new Error("未找到要生成的 Client Library Profile。");
+  return createClientLibraryGenerationPreview(workspace, profile);
+}
+
+export async function generateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<GeneratedClientLibraryProjectReport> {
+  return writeJosimGatewayGeneration(await previewClientLibraryProject(input));
+}
+
+export async function validateClientLibraryProject(input: GenerateClientLibraryProjectInput): Promise<ClientLibraryMockValidationReport> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const profile = workspace.network.clientLibraryProfiles.find((item) => item.id === input.profileId);
+  if (!profile) throw new Error("未找到要验收的 Client Library Profile。");
+  return validateGeneratedClientLibraryWithMock(workspace, profile);
+}
+
+export async function previewJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GatewayGenerationPreview> {
+  const root = resolve(input.workspaceRoot);
+  const workspace = await scanWorkspace(root);
+  const profile = workspace.network.gatewayProfiles.find((item) => item.id === input.profileId);
+  if (!profile) throw new Error("未找到要生成的 Gateway Profile。");
+  return createJosimGatewayGenerationPreview(workspace, profile);
+}
+
+export async function generateJosimGatewayProject(input: GenerateJosimGatewayProjectInput): Promise<GeneratedGatewayProjectReport> {
+  return writeJosimGatewayGeneration(await previewJosimGatewayProject(input));
+}
+
 export async function createNetworkFlowView(input: CreateNetworkFlowViewInput): Promise<WorkspaceView> {
   const root = resolve(input.workspaceRoot);
   const network = await readNetworkMap(root);
@@ -4152,7 +5504,7 @@ function findTypeDeclarationLine(type: WorkspaceTypeView): NoteSourceTarget | nu
 
 async function syncNoteToSource(root: string, target: NoteSourceTarget, note: string): Promise<void> {
   const header = assertWorkspaceFile(root, target.header);
-  const content = await fs.readFile(header, "utf8");
+  const content = await readEditableHeaderContent(header);
   const lines = content.split(/\r?\n/);
   let lineIndex = target.lineIndex;
   if (lineIndex < 0 && target.declarationKind && target.declarationName) {

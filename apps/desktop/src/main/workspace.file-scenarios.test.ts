@@ -1,13 +1,15 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   clearWorkspaceRuntimeCaches,
   createHeader,
   deleteHeader,
   scanWorkspace,
-  updateHeaderContent
+  updateField,
+  updateHeaderContent,
+  updateWorkspaceIncludePaths
 } from "./workspace";
 
 describe("workspace local file scenarios", () => {
@@ -138,6 +140,140 @@ struct BasePacket { int value; int sequence; };
       await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("uses workspace-scoped additional include paths without importing external directories", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "protovault-local-extra-include-workspace-"));
+    const dependencyRoot = await mkdtemp(resolve(tmpdir(), "protovault-local-extra-include-dependency-"));
+    try {
+      await mkdir(resolve(root, "headers"), { recursive: true });
+      await mkdir(resolve(dependencyRoot, "sub"), { recursive: true });
+      await writeFile(resolve(dependencyRoot, "detail.hpp"), `#pragma once
+#include <cstdint>
+namespace external {
+struct DependencyDetail { std::uint32_t id; };
+}
+`, "utf8");
+      await writeFile(resolve(dependencyRoot, "sub", "detail.hpp"), `#pragma once
+namespace external { struct WrongSiblingDetail { int ignored; }; }
+`, "utf8");
+      await writeFile(resolve(dependencyRoot, "sub", "external_packet.hpp"), `#pragma once
+#include <detail.hpp>
+namespace external {
+struct DependencyPacket { DependencyDetail detail; };
+}
+`, "utf8");
+      await writeFile(resolve(root, "headers", "consumer.hpp"), `#pragma once
+#include <sub/external_packet.hpp>
+#include <cstdint>
+namespace local {
+struct ConsumerPacket {
+  external::DependencyPacket dependency;
+  std::uint32_t sequence;
+};
+}
+`, "utf8");
+
+      const withoutSetting = await scanWorkspace(root);
+      expect(withoutSetting.diagnostics.some((diagnostic) => diagnostic.severity === "error" && diagnostic.message.includes("external_packet.hpp"))).toBe(true);
+
+      const relativeDependencyRoot = relative(root, dependencyRoot);
+      const configured = await updateWorkspaceIncludePaths({
+        workspaceRoot: root,
+        includePaths: [relativeDependencyRoot, dependencyRoot]
+      });
+      expect(configured.additionalIncludePaths).toEqual([relativeDependencyRoot]);
+      expect(configured.files.map((file) => file.relativePath)).toEqual(["headers/consumer.hpp"]);
+      expect(configured.types.map((type) => type.qualifiedName)).toContain("local::ConsumerPacket");
+      expect(configured.diagnostics.some((diagnostic) => diagnostic.severity === "error" && diagnostic.message.includes("external_packet.hpp"))).toBe(false);
+
+      const consumer = configured.types.find((type) => type.qualifiedName === "local::ConsumerPacket");
+      const sequence = consumer?.fields.find((field) => field.name === "sequence");
+      expect(consumer && sequence).toBeTruthy();
+      const edited = await updateField({
+        workspaceRoot: root,
+        typeId: consumer!.id,
+        fieldId: sequence!.id,
+        fieldType: "std::uint16_t",
+        fieldName: "sequence"
+      });
+      expect(edited.types.find((type) => type.qualifiedName === "local::ConsumerPacket")?.fields.find((field) => field.name === "sequence")?.type).toBe("std::uint16_t");
+
+      const record = JSON.parse(await readFile(resolve(root, ".protocol", "workspace.json"), "utf8")) as {
+        settings: { additionalIncludePaths: string[] };
+      };
+      expect(record.settings.additionalIncludePaths).toEqual([relativeDependencyRoot]);
+
+      await writeFile(resolve(dependencyRoot, "detail.hpp"), `#pragma once
+#include <cstdint>
+namespace external {
+struct DependencyDetail { std::uint32_t id; std::uint16_t revision; };
+}
+`, "utf8");
+      clearWorkspaceRuntimeCaches();
+      const afterExternalChange = await scanWorkspace(root);
+      expect(afterExternalChange.index?.parsedHeaders).toBe(1);
+      expect(afterExternalChange.types.map((type) => type.qualifiedName)).toContain("local::ConsumerPacket");
+
+      const removed = await updateWorkspaceIncludePaths({ workspaceRoot: root, includePaths: [] });
+      expect(removed.additionalIncludePaths).toEqual([]);
+      expect(removed.diagnostics.some((diagnostic) => diagnostic.severity === "error" && diagnostic.message.includes("external_packet.hpp"))).toBe(true);
+
+      await expect(updateWorkspaceIncludePaths({
+        workspaceRoot: root,
+        includePaths: [resolve(root, "missing-include-directory")]
+      })).rejects.toThrow("补充依赖路径不存在或不是目录");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(dependencyRoot, { recursive: true, force: true });
+    }
+  }, 45_000);
+
+  it("fingerprints the same include target that Clang selects across workspace and external roots", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "protovault-include-order-z-workspace-"));
+    const dependencyRoot = await mkdtemp(resolve(tmpdir(), "protovault-include-order-a-dependency-"));
+    try {
+      await mkdir(resolve(root, "headers"), { recursive: true });
+      await writeFile(resolve(root, "headers", "detail.hpp"), `#pragma once
+namespace collision { struct Detail { int workspaceValue; }; }
+`, "utf8");
+      await writeFile(resolve(dependencyRoot, "detail.hpp"), `#pragma once
+namespace collision { struct Detail { int externalValue; }; }
+`, "utf8");
+      await writeFile(resolve(dependencyRoot, "wrapper.hpp"), `#pragma once
+#include <detail.hpp>
+namespace external { struct Wrapper { collision::Detail detail; }; }
+`, "utf8");
+      await writeFile(resolve(root, "headers", "consumer.hpp"), `#pragma once
+#include <wrapper.hpp>
+namespace local { struct Consumer { external::Wrapper value; }; }
+`, "utf8");
+
+      const configured = await updateWorkspaceIncludePaths({ workspaceRoot: root, includePaths: [dependencyRoot] });
+      expect(configured.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+      expect(configured.types.map((type) => type.qualifiedName)).toEqual(expect.arrayContaining([
+        "collision::Detail",
+        "local::Consumer"
+      ]));
+
+      clearWorkspaceRuntimeCaches();
+      const warm = await scanWorkspace(root);
+      expect(warm.index).toMatchObject({ cacheHits: 2, parsedHeaders: 0 });
+
+      await writeFile(resolve(root, "headers", "detail.hpp"), `#pragma once
+namespace collision { struct Detail { int workspaceValue; int revision; }; }
+`, "utf8");
+      clearWorkspaceRuntimeCaches();
+      const invalidated = await scanWorkspace(root);
+      expect(invalidated.index).toMatchObject({ cacheHits: 0, parsedHeaders: 2 });
+      expect(invalidated.types.find((type) => type.qualifiedName === "collision::Detail")?.fields.map((field) => field.name)).toEqual([
+        "workspaceValue",
+        "revision"
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(dependencyRoot, { recursive: true, force: true });
+    }
+  }, 45_000);
 
   it("keeps the last valid in-memory IR when a previously valid Header breaks", async () => {
     const root = await mkdtemp(resolve(tmpdir(), "protovault-local-last-valid-"));

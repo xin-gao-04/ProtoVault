@@ -61,13 +61,15 @@ describe("workspace contract", () => {
     const input = {
       name: "fixtures",
       rootPath: "D:/code/ProtoVault/fixtures",
+      additionalIncludePaths: ["D:/code/ProtoVault/shared/include"],
       directories: [{ path: "D:/code/ProtoVault/fixtures/radar-workspace", relativePath: "radar-workspace" }],
       files: [{
         path: "D:/code/ProtoVault/fixtures/radar-workspace/headers/common/geometry.hpp",
         relativePath: "radar-workspace/headers/common/geometry.hpp",
         includes: ["cstdint"],
         content: "#pragma once\n",
-        contentHash: "sha256"
+        contentHash: "sha256",
+        encoding: "utf8"
       }],
       types: [{
         id: "type:vec3",
@@ -86,11 +88,15 @@ describe("workspace contract", () => {
         values: []
       }],
       network: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         nodes: [],
         links: [],
         bindings: [],
-        views: []
+        topics: [],
+        gatewayProfiles: [],
+        clientLibraryProfiles: [],
+        views: [],
+        projectTopology: { participants: [], flows: [], issues: [] }
       },
       diagnostics: [],
       scanner: "Clang AST"

@@ -15,6 +15,24 @@ describe("assistant knowledge routing", () => {
     expect(modules.map((module) => module.id)).toContain("overview");
   });
 
+  it("describes the network map as a project-derived read-only topology", () => {
+    const modules = selectAssistantModules("网络地图中的发布者和订阅者从哪里来？", "network-map");
+    const prompt = buildAssistantPrompt({
+      question: "网络地图中的发布者和订阅者从哪里来？",
+      moduleId: "network-map"
+    }, modules);
+
+    expect(prompt).toContain("项目数据流是只读派生视图");
+    expect(prompt).toContain("不要手工维护重复的节点、链路和绑定事实");
+  });
+
+  it("keeps AI actions outside the deterministic protocol core", () => {
+    const modules = selectAssistantModules("AI 能否直接修改 DataContract 和 Header？", "overview");
+    const prompt = buildAssistantPrompt({ question: "AI 能否直接修改 DataContract 和 Header？", moduleId: "overview" }, modules);
+
+    expect(prompt).toContain("不得绕过校验器直接修改契约、Header 或生成配置");
+  });
+
   it("routes git commit guidance to the source-control view", () => {
     const modules = selectAssistantModules("提交版本的位置在界面的哪里？", "git-baseline");
     const prompt = buildAssistantPrompt({

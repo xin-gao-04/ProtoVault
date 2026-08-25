@@ -221,6 +221,14 @@ export const networkNodeKindSchema = z.enum([
 export const networkTransportKindSchema = z.enum(["udp", "tcp", "dds", "shared-memory", "file", "mq", "custom", "manual"]);
 
 export const protocolBindingCriticalitySchema = z.enum(["low", "normal", "high", "critical"]);
+export const topicMatchModeSchema = z.enum(["exact", "prefix"]);
+export const topicWireFormatSchema = z.enum(["raw-struct", "protovault-framed-v1"]);
+export const topicOverflowPolicySchema = z.enum(["latest", "drop-oldest", "drop-newest", "reject"]);
+export const dataContractStatusSchema = z.enum(["draft", "review", "approved", "deprecated"]);
+export const dataContractCompatibilitySchema = z.enum(["exact", "backward", "forward", "full"]);
+export const gatewayTopicDirectionSchema = z.enum(["receive", "publish", "both"]);
+export const clientTransportKindSchema = z.enum(["zmq"]);
+export const transportEndpointModeSchema = z.enum(["bind", "connect"]);
 
 export const workspaceNetworkNodeViewSchema = z.object({
   id: z.string().min(1),
@@ -262,6 +270,9 @@ export const workspaceProtocolBindingViewSchema = z.object({
   linkId: z.string().min(1),
   linkName: z.string().optional(),
   typeId: z.string().min(1),
+  topicId: z.string().optional(),
+  topicName: z.string().optional(),
+  topicPath: z.string().optional(),
   protocolName: z.string().optional(),
   dataName: z.string().optional(),
   frequencyHz: z.number().nonnegative(),
@@ -273,6 +284,70 @@ export const workspaceProtocolBindingViewSchema = z.object({
   notes: z.string().optional()
 });
 
+export const workspaceTopicViewSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  topicPath: z.string().min(1),
+  typeId: z.string().min(1),
+  semanticName: z.string().min(1),
+  contractVersion: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
+  status: dataContractStatusSchema,
+  compatibility: dataContractCompatibilitySchema,
+  owner: z.string().optional(),
+  unitSystem: z.string().optional(),
+  coordinateFrame: z.string().optional(),
+  timeSemantics: z.string().optional(),
+  publicationPeriodMs: z.number().int().positive(),
+  cacheTtlMs: z.number().int().nonnegative(),
+  supersedesContractId: z.string().optional(),
+  protocolName: z.string().optional(),
+  matchMode: topicMatchModeSchema,
+  wireFormat: topicWireFormatSchema,
+  queueDepth: z.number().int().positive(),
+  overflowPolicy: topicOverflowPolicySchema,
+  schemaHash: z.string().optional(),
+  eligible: z.boolean(),
+  diagnostics: z.array(z.string()),
+  notes: z.string().optional()
+});
+
+export const workspaceGatewayProfileViewSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  nodeId: z.string().optional(),
+  nodeName: z.string().optional(),
+  projectName: z.string().min(1),
+  dllName: z.string().min(1),
+  cppNamespace: z.string().min(1),
+  outputDirectory: z.string().min(1),
+  josimRoot: z.string(),
+  integrationMode: z.enum(["package", "source"]),
+  gatewayMode: z.enum(["communication-only", "simulation-federate"]),
+  subscriberName: z.string().min(1),
+  workerThreads: z.number().int().positive(),
+  topicSelections: z.array(z.object({ topicId: z.string().min(1), direction: gatewayTopicDirectionSchema })),
+  updatedAt: z.string().datetime().optional()
+});
+
+export const workspaceClientLibraryProfileViewSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  nodeId: z.string().optional(),
+  nodeName: z.string().optional(),
+  projectName: z.string().min(1),
+  libraryName: z.string().min(1),
+  apiPrefix: z.string().min(1),
+  outputDirectory: z.string().min(1),
+  transport: clientTransportKindSchema,
+  publishEndpoint: z.string().min(1),
+  publishMode: transportEndpointModeSchema,
+  subscribeEndpoint: z.string().min(1),
+  subscribeMode: transportEndpointModeSchema,
+  ioThreads: z.number().int().positive(),
+  topicSelections: z.array(z.object({ topicId: z.string().min(1), direction: gatewayTopicDirectionSchema })),
+  updatedAt: z.string().datetime().optional()
+});
+
 export const workspaceFlowViewSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -281,12 +356,61 @@ export const workspaceFlowViewSchema = z.object({
   source: z.enum(["manual", "derived", "ai"])
 });
 
+export const workspaceProjectTopologyParticipantViewSchema = z.object({
+  id: z.string().min(1),
+  profileId: z.string().min(1),
+  kind: z.enum(["josim-gateway", "c-client"]),
+  name: z.string().min(1),
+  projectName: z.string().min(1),
+  transport: z.string().min(1),
+  publishEndpoint: z.string().optional(),
+  subscribeEndpoint: z.string().optional(),
+  publishTopicIds: z.array(z.string().min(1)),
+  subscribeTopicIds: z.array(z.string().min(1))
+});
+
+export const workspaceProjectTopologyFlowViewSchema = z.object({
+  id: z.string().min(1),
+  contractId: z.string().min(1),
+  contractName: z.string().min(1),
+  topicPath: z.string().min(1),
+  typeId: z.string().min(1),
+  typeName: z.string().optional(),
+  publisherProjectId: z.string().min(1),
+  publisherProjectName: z.string().min(1),
+  subscriberProjectId: z.string().min(1),
+  subscriberProjectName: z.string().min(1),
+  transport: z.string().min(1),
+  publicationPeriodMs: z.number().int().positive(),
+  payloadSize: z.number().int().nonnegative().optional(),
+  estimatedBandwidthBps: z.number().nonnegative(),
+  requiresBridge: z.boolean()
+});
+
+export const workspaceProjectTopologyIssueViewSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["no-project", "no-publisher", "no-subscriber", "transport-bridge"]),
+  message: z.string().min(1),
+  contractId: z.string().optional(),
+  projectIds: z.array(z.string().min(1))
+});
+
+export const workspaceProjectTopologyViewSchema = z.object({
+  participants: z.array(workspaceProjectTopologyParticipantViewSchema),
+  flows: z.array(workspaceProjectTopologyFlowViewSchema),
+  issues: z.array(workspaceProjectTopologyIssueViewSchema)
+});
+
 export const workspaceNetworkMapViewSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(2),
   nodes: z.array(workspaceNetworkNodeViewSchema),
   links: z.array(workspaceNetworkLinkViewSchema),
   bindings: z.array(workspaceProtocolBindingViewSchema),
+  topics: z.array(workspaceTopicViewSchema),
+  gatewayProfiles: z.array(workspaceGatewayProfileViewSchema),
+  clientLibraryProfiles: z.array(workspaceClientLibraryProfileViewSchema),
   views: z.array(workspaceFlowViewSchema),
+  projectTopology: workspaceProjectTopologyViewSchema,
   updatedAt: z.string().datetime().optional()
 });
 
@@ -354,7 +478,8 @@ export const workspaceFileViewSchema = z.object({
   relativePath: z.string().min(1),
   includes: z.array(z.string()),
   content: z.string(),
-  contentHash: z.string().min(1)
+  contentHash: z.string().min(1),
+  encoding: z.enum(["utf8", "utf8-bom", "gb18030", "unknown"])
 });
 
 export const workspaceDirectoryViewSchema = z.object({
@@ -374,6 +499,7 @@ export const workspaceViewSchema = z.object({
   name: z.string().min(1),
   rootPath: z.string().min(1),
   metadataPath: z.string().optional(),
+  additionalIncludePaths: z.array(z.string().min(1)),
   directories: z.array(workspaceDirectoryViewSchema),
   files: z.array(workspaceFileViewSchema),
   types: z.array(workspaceTypeViewSchema),

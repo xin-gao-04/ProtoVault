@@ -1,0 +1,330 @@
+{
+  "disclaimer": "Public, fictional integration data inspired by AFSIM's platform/component mental model. It is not an AFSIM file format, validated weapon data, or an operational system model.",
+  "scenario_name": "ProtoVault Air-to-Ground Closed Loop Demo",
+  "topic_samples": {
+    "afsim/scenario/control": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "sequence": 1,
+        "simulation_time_s": 0.0,
+        "end_time_s": 1800.0,
+        "time_scale": 1.0,
+        "random_seed": 20260816,
+        "state": "Running"
+      }
+    },
+    "afsim/config/air-mover": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "platform_type_id": 1001,
+        "minimum_speed_mps": 65.0,
+        "maximum_speed_mps": 260.0,
+        "cruise_speed_mps": 180.0,
+        "maximum_altitude_m": 15000.0,
+        "maximum_climb_rate_mps": 45.0,
+        "maximum_descent_rate_mps": 55.0,
+        "maximum_turn_rate_degps": 4.0,
+        "radial_acceleration_limit_g": 5.0,
+        "maximum_longitudinal_acceleration_mps2": 18.0
+      }
+    },
+    "afsim/config/air-entity": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "platform_id": 3001,
+        "platform_type_id": 1001,
+        "force_side": "Friendly",
+        "category": "Fighter",
+        "callsign": "BLUE-01",
+        "initial_latitude_deg": 34.5,
+        "initial_longitude_deg": 108.9,
+        "initial_altitude_m": 8500.0,
+        "initial_heading_deg": 45.0,
+        "initial_speed_mps": 180.0,
+        "fuel_capacity_kg": 5200.0,
+        "initial_fuel_kg": 4100.0,
+        "radar_cross_section_m2": 2.4,
+        "infrared_signature_kw": 38.0,
+        "sensor_enabled": 1,
+        "datalink_enabled": 1
+      }
+    },
+    "afsim/config/radar-sensor": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "sensor_id": 2001,
+        "host_platform_id": 3001,
+        "frame_time_s": 1.0,
+        "minimum_range_m": 500.0,
+        "maximum_range_m": 120000.0,
+        "azimuth_field_of_view_deg": 120.0,
+        "elevation_field_of_view_deg": 60.0,
+        "azimuth_beamwidth_deg": 3.0,
+        "elevation_beamwidth_deg": 4.0,
+        "nominal_detection_probability": 0.85,
+        "false_alarm_probability": 0.000001,
+        "maximum_tracks": 128,
+        "enabled": 1
+      }
+    },
+    "afsim/config/weapon": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "weapon_type_id": 5001,
+        "category": "AirToSurfaceMissile",
+        "primary_guidance": "ActiveRadar",
+        "launch_mass_kg": 230.0,
+        "minimum_range_m": 3000.0,
+        "maximum_range_m": 70000.0,
+        "maximum_speed_mps": 850.0,
+        "maximum_flight_time_s": 180.0,
+        "maximum_load_factor_g": 18.0,
+        "warhead_mass_kg": 45.0,
+        "lethal_radius_m": 35.0,
+        "seeker_acquisition_range_m": 18000.0,
+        "nominal_hit_probability": 0.72
+      }
+    },
+    "afsim/config/ground-target": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "target_id": 4001,
+        "target_type_id": 4101,
+        "force_side": "Opposing",
+        "category": "RadarSite",
+        "priority": "High",
+        "callsign": "RED-RADAR-01",
+        "latitude_deg": 35.02,
+        "longitude_deg": 109.46,
+        "elevation_m": 620.0,
+        "initial_heading_deg": 0.0,
+        "maximum_speed_mps": 0.0,
+        "armor_equivalent_mm": 20.0,
+        "radar_cross_section_m2": 45.0,
+        "infrared_signature_kw": 12.0,
+        "mission_value": 82.0,
+        "mobile": 0,
+        "emitter_active": 1
+      }
+    },
+    "afsim/command/platform": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "sequence": 2,
+        "platform_id": 3001,
+        "effective_time_s": 120.0,
+        "desired_heading_deg": 38.0,
+        "desired_speed_mps": 205.0,
+        "desired_altitude_m": 7600.0,
+        "desired_climb_rate_mps": -8.0,
+        "afterburner_allowed": 0
+      }
+    },
+    "afsim/command/target-assignment": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "sequence": 3,
+        "engagement_id": 7001,
+        "shooter_platform_id": 3001,
+        "target_track_id": 6001,
+        "target_entity_id": 4001,
+        "weapon_type_id": 5001,
+        "effective_time_s": 310.0,
+        "required_hit_probability": 0.65,
+        "priority": "High",
+        "authorized": 1
+      }
+    },
+    "afsim/command/weapon-launch": {
+      "direction": "input",
+      "publisher": "AFSIM Scenario and C2 Controller",
+      "message": {
+        "sequence": 4,
+        "engagement_id": 7001,
+        "shooter_platform_id": 3001,
+        "target_track_id": 6001,
+        "weapon_type_id": 5001,
+        "launch_time_s": 315.0,
+        "target_latitude_deg": 35.02,
+        "target_longitude_deg": 109.46,
+        "target_altitude_m": 620.0,
+        "target_north_velocity_mps": 0.0,
+        "target_east_velocity_mps": 0.0,
+        "target_down_velocity_mps": 0.0,
+        "authorized": 1
+      }
+    },
+    "afsim/state/air-entity": {
+      "direction": "output",
+      "publisher": "AFSIM Air Entity and Sensor Model",
+      "message": {
+        "sequence": 6000,
+        "platform_id": 3001,
+        "simulation_time_s": 300.0,
+        "latitude_deg": 34.86,
+        "longitude_deg": 109.24,
+        "altitude_m": 7600.0,
+        "north_velocity_mps": 161.7,
+        "east_velocity_mps": 126.4,
+        "down_velocity_mps": 0.0,
+        "heading_deg": 38.0,
+        "pitch_deg": 0.2,
+        "roll_deg": 0.0,
+        "true_airspeed_mps": 205.3,
+        "fuel_remaining_kg": 3780.0,
+        "force_side": "Friendly",
+        "category": "Fighter",
+        "damage_state": "Intact",
+        "operational": 1
+      }
+    },
+    "afsim/state/ground-target": {
+      "direction": "output",
+      "publisher": "AFSIM Ground Target Model",
+      "message": {
+        "sequence": 3000,
+        "target_id": 4001,
+        "simulation_time_s": 300.0,
+        "latitude_deg": 35.02,
+        "longitude_deg": 109.46,
+        "elevation_m": 620.0,
+        "heading_deg": 0.0,
+        "speed_mps": 0.0,
+        "health_fraction": 1.0,
+        "damage_state": "Intact",
+        "mobility_available": 0,
+        "sensor_available": 1,
+        "weapon_available": 0,
+        "communications_available": 1,
+        "operational": 1
+      }
+    },
+    "afsim/state/weapon-inventory": {
+      "direction": "output",
+      "publisher": "AFSIM Air Entity and Sensor Model",
+      "message": {
+        "sequence": 1500,
+        "platform_id": 3001,
+        "weapon_type_id": 5001,
+        "simulation_time_s": 300.0,
+        "next_ready_time_s": 300.0,
+        "station_count": 4,
+        "loaded_quantity": 4,
+        "ready_quantity": 4,
+        "master_arm_enabled": 1
+      }
+    },
+    "afsim/sensor/detection": {
+      "direction": "output",
+      "publisher": "AFSIM Air Entity and Sensor Model",
+      "message": {
+        "sequence": 301,
+        "sensor_id": 2001,
+        "reporting_platform_id": 3001,
+        "truth_entity_id": 4001,
+        "simulation_time_s": 300.0,
+        "range_m": 34750.0,
+        "azimuth_deg": 8.4,
+        "elevation_deg": -10.9,
+        "radial_velocity_mps": -178.0,
+        "signal_to_noise_db": 16.2,
+        "classification_confidence": 0.81,
+        "estimated_domain": "Ground",
+        "estimated_force_side": "Opposing",
+        "detected": 1
+      }
+    },
+    "afsim/track/state": {
+      "direction": "output",
+      "publisher": "AFSIM Multi Domain Track Processor",
+      "message": {
+        "sequence": 302,
+        "track_id": 6001,
+        "source_sensor_id": 2001,
+        "associated_entity_id": 4001,
+        "simulation_time_s": 301.0,
+        "latitude_deg": 35.0201,
+        "longitude_deg": 109.4598,
+        "altitude_m": 621.0,
+        "north_velocity_mps": 0.2,
+        "east_velocity_mps": -0.1,
+        "down_velocity_mps": 0.0,
+        "position_covariance": [225.0, 0.0, 0.0, 0.0, 225.0, 0.0, 0.0, 0.0, 100.0],
+        "identity_confidence": 0.88,
+        "domain": "Ground",
+        "force_side": "Opposing",
+        "quality": "Confirmed"
+      }
+    },
+    "afsim/state/weapon-flyout": {
+      "direction": "output",
+      "publisher": "AFSIM Weapon and Engagement Model",
+      "message": {
+        "sequence": 120,
+        "engagement_id": 7001,
+        "weapon_instance_id": 8001,
+        "weapon_type_id": 5001,
+        "target_track_id": 6001,
+        "simulation_time_s": 325.0,
+        "latitude_deg": 34.93,
+        "longitude_deg": 109.34,
+        "altitude_m": 5300.0,
+        "north_velocity_mps": 640.0,
+        "east_velocity_mps": 410.0,
+        "down_velocity_mps": 260.0,
+        "speed_mps": 803.0,
+        "time_to_go_s": 18.7,
+        "guidance_mode": "Inertial",
+        "engagement_state": "Launched",
+        "seeker_locked": 0,
+        "active": 1
+      }
+    },
+    "afsim/event/engagement-result": {
+      "direction": "output",
+      "publisher": "AFSIM Weapon and Engagement Model",
+      "message": {
+        "sequence": 1,
+        "engagement_id": 7001,
+        "shooter_platform_id": 3001,
+        "target_entity_id": 4001,
+        "target_track_id": 6001,
+        "weapon_instance_id": 8001,
+        "weapon_type_id": 5001,
+        "launch_time_s": 315.0,
+        "intercept_time_s": 344.2,
+        "closest_approach_m": 12.4,
+        "evaluated_hit_probability": 0.76,
+        "state": "Complete",
+        "estimated_damage": "Severe",
+        "hit": 1
+      }
+    },
+    "afsim/assessment/damage": {
+      "direction": "output",
+      "publisher": "AFSIM Damage Assessment Model",
+      "message": {
+        "sequence": 1,
+        "engagement_id": 7001,
+        "target_entity_id": 4001,
+        "simulation_time_s": 345.0,
+        "health_fraction": 0.18,
+        "confidence": 0.84,
+        "damage_state": "Severe",
+        "mobility_kill": 1,
+        "firepower_kill": 0,
+        "sensor_kill": 1,
+        "communications_kill": 1,
+        "evidence_count": 3
+      }
+    }
+  }
+}
