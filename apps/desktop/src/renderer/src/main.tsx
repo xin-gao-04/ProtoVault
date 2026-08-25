@@ -2,8 +2,6 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import type {
   GeneratedDocumentReport,
-  ClientLibraryGenerationPreview,
-  ClientLibraryMockValidationReport,
   GatewayGenerationPreview,
   GatewayTopicDirection,
   GitBranchInfo,
@@ -28,7 +26,6 @@ import type {
   WorkspaceProtocolBindingView,
   WorkspaceTopicView,
   WorkspaceGatewayProfileView,
-  WorkspaceClientLibraryProfileView,
   WorkspaceEnumValueView,
   WorkspaceExternalChange,
   WorkspaceFieldView,
@@ -41,11 +38,15 @@ import type {
 } from "../../shared/workspace";
 import { APP_THEMES, graphThemeForAppTheme, type AppThemeId, type GraphThemePreset } from "./themes";
 import { protocolGraphMotionPolicy, shouldSettleProtocolGraph } from "./graph-motion";
+import { ClientLibraryInspector } from "./components/ClientLibraryInspector";
 import { ProblemsPanel } from "./components/ProblemsPanel";
+import { useEventCallback } from "./hooks/useEventCallback";
 import { responsiveLayoutProfile, type ResponsiveLayoutProfile } from "./responsive-layout";
 import "./styles.css";
 
 const AssistantView = React.lazy(() => import("./components/AssistantView"));
+const ClientLibraryCodegenView = React.lazy(() => import("./components/ClientLibraryCodegenView"));
+const ProjectTopologyMapView = React.lazy(() => import("./components/ProjectTopologyMapView").then((module) => ({ default: module.ProjectTopologyMapView })));
 
 type ProtocolTreeNode =
   | { id: string; kind: "folder"; name: string; relativePath: string; children: ProtocolTreeNode[] }
@@ -239,14 +240,6 @@ function pushNavigationSnapshot(stack: NavigationSnapshot[], snapshot: Navigatio
   const last = stack.at(-1);
   if (navigationSnapshotEquals(last ?? null, snapshot)) return stack;
   return [...stack, snapshot].slice(-MAX_NAVIGATION_HISTORY);
-}
-
-function useEventCallback<TArgs extends unknown[], TResult>(callback: (...args: TArgs) => TResult): (...args: TArgs) => TResult {
-  const callbackRef = React.useRef(callback);
-  React.useLayoutEffect(() => {
-    callbackRef.current = callback;
-  });
-  return React.useCallback((...args: TArgs) => callbackRef.current(...args), []);
 }
 
 function App(): React.JSX.Element {
@@ -1572,15 +1565,6 @@ function App(): React.JSX.Element {
     });
   }
 
-  async function generateNetworkReport(flowViewId?: string): Promise<void> {
-    if (!workspace) return;
-    await runWorkspaceAction(async () => {
-      const report = await window.protoVault.generateNetworkReport({ workspaceRoot: workspace.rootPath, flowViewId });
-      setWorkspaceReport({ kind: "document", report });
-      setUiNotice(`网络数据流报告已生成：${report.relativePath}`);
-    });
-  }
-
   function defaultBaselineTagName(): string {
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
     return `protovault/baseline/${stamp}`;
@@ -1849,26 +1833,6 @@ function App(): React.JSX.Element {
     });
   }
 
-  async function updateFieldInline(type: WorkspaceTypeView, field: WorkspaceFieldView, nextFieldType: string, nextFieldName: string, nextInitializer: string): Promise<boolean> {
-    if (!workspace || type.kind !== "struct") return false;
-    const trimmedType = nextFieldType.trim();
-    const trimmedName = nextFieldName.trim();
-    if (!trimmedType || !trimmedName) {
-      setUiNotice("字段类型和字段名称不能为空");
-      return false;
-    }
-    const typeError = validateFieldTypeValue(trimmedType, buildFieldTypeOptions(workspace, type));
-    if (typeError) {
-      setUiNotice(typeError);
-      return false;
-    }
-    return runWorkspaceAction(async () => {
-      const result = await window.protoVault.updateField({ workspaceRoot: workspace.rootPath, typeId: type.id, fieldId: field.id, fieldType: trimmedType, fieldName: trimmedName, initializer: nextInitializer });
-      applyWorkspaceResult(result, { selectTypeName: type.name, selectFieldName: trimmedName });
-      setUiNotice(`已更新字段：${trimmedName}`);
-    });
-  }
-
   function updateFieldDraft(type: WorkspaceTypeView, field: WorkspaceFieldView, nextFieldType: string, nextFieldName: string, nextInitializer: string): void {
     setDirtyStructuralEdits((current) => {
       const next = { ...current };
@@ -1995,31 +1959,6 @@ function App(): React.JSX.Element {
       setUiNotice(`已更新枚举项：${nextValueName}`);
       setActiveAction(null);
       setEditingEnumValueId(null);
-    });
-  }
-
-  async function updateEnumValueInline(type: WorkspaceTypeView, value: WorkspaceEnumValueView, nextValueName: string, nextValueNumber: string): Promise<boolean> {
-    if (!workspace || type.kind !== "enum") return false;
-    const trimmedName = nextValueName.trim();
-    if (!trimmedName) {
-      setUiNotice("枚举项名称不能为空");
-      return false;
-    }
-    return runWorkspaceAction(async () => {
-      const result = await window.protoVault.updateEnumValue({
-        workspaceRoot: workspace.rootPath,
-        typeId: type.id,
-        valueId: value.id,
-        valueName: trimmedName,
-        value: parseOptionalEnumNumber(nextValueNumber)
-      });
-      setWorkspace(result);
-      const nextType = result.types.find((item) => item.name === type.name);
-      const nextValue = nextType?.values.find((item) => item.name === trimmedName);
-      setSelectedTypeId(nextType?.id ?? type.id);
-      setSelectedFilePath(null);
-      setSelectedMemberId(nextValue?.id ?? null);
-      setUiNotice(`已更新枚举项：${trimmedName}`);
     });
   }
 
@@ -2842,12 +2781,14 @@ function App(): React.JSX.Element {
           onGraphContextChange={handleGraphContextChange}
           onClose={() => setCenterViewMode("workspace")}
         />}
-        {workspace && centerViewMode === "network" && <ProjectTopologyMapView
-          workspace={workspace}
-          onOpenProtocolType={(typeId) => void openProtocolTypeById(typeId)}
-          onOpenProjects={() => { setTopicStudioMode("library"); void switchPrimaryView("josim"); }}
-          onExplain={openAssistantWithQuestion}
-        />}
+        {workspace && centerViewMode === "network" && <React.Suspense fallback={<div className="scan-empty">正在加载项目拓扑…</div>}>
+          <ProjectTopologyMapView
+            workspace={workspace}
+            onOpenProtocolType={(typeId) => void openProtocolTypeById(typeId)}
+            onOpenProjects={() => { setTopicStudioMode("library"); void switchPrimaryView("josim"); }}
+            onExplain={openAssistantWithQuestion}
+          />
+        </React.Suspense>}
         {workspace && centerViewMode === "josim" && topicStudioMode === "contracts" && <TopicContractsView
           workspace={workspace}
           selectedTopicId={selectedTopicId}
@@ -2872,17 +2813,19 @@ function App(): React.JSX.Element {
           onNotice={setUiNotice}
           onRequestConfirm={requestConfirm}
         />}
-        {workspace && centerViewMode === "josim" && topicStudioMode === "library" && <ClientLibraryCodegenView
-          workspace={workspace}
-          selectedProfileId={selectedClientLibraryProfileId}
-          loading={loading}
-          onWorkspaceChange={replaceWorkspaceResult}
-          onSelectProfile={setSelectedClientLibraryProfileId}
-          onDirtyChange={setClientLibraryProfileDirty}
-          onNotice={setUiNotice}
-          onRequestConfirm={requestConfirm}
-          onExplain={openAssistantWithQuestion}
-        />}
+        {workspace && centerViewMode === "josim" && topicStudioMode === "library" && <React.Suspense fallback={<div className="scan-empty">正在加载 C 客户端工作台…</div>}>
+          <ClientLibraryCodegenView
+            workspace={workspace}
+            selectedProfileId={selectedClientLibraryProfileId}
+            loading={loading}
+            onWorkspaceChange={replaceWorkspaceResult}
+            onSelectProfile={setSelectedClientLibraryProfileId}
+            onDirtyChange={setClientLibraryProfileDirty}
+            onNotice={setUiNotice}
+            onRequestConfirm={requestConfirm}
+            onExplain={openAssistantWithQuestion}
+          />
+        </React.Suspense>}
         {workspace && centerViewMode === "git" && <GitDiffWorkspace
           tab={activeWorkspaceTab?.kind === "git-diff" ? activeWorkspaceTab : null}
           diff={activeGitDiff}
@@ -4662,114 +4605,6 @@ function topicDraftFromType(workspace: WorkspaceView, type: WorkspaceTypeView): 
   };
 }
 
-function ProjectTopologyMapView({ workspace, onOpenProtocolType, onOpenProjects, onExplain }: {
-  workspace: WorkspaceView;
-  onOpenProtocolType(typeId: string): void;
-  onOpenProjects(): void;
-  onExplain(question: string): void;
-}): React.JSX.Element {
-  const topology = workspace.network.projectTopology;
-  const contractById = new Map(workspace.network.topics.map((contract) => [contract.id, contract]));
-  const usedContracts = new Set(topology.participants.flatMap((participant) => [...participant.publishTopicIds, ...participant.subscribeTopicIds]));
-  const totalBandwidth = topology.flows.reduce((sum, flow) => sum + flow.estimatedBandwidthBps, 0);
-  const [query, setQuery] = React.useState("");
-  const [publisher, setPublisher] = React.useState("all");
-  const [subscriber, setSubscriber] = React.useState("all");
-  const [stage, setStage] = React.useState("all");
-  const stageForPath = (topicPath: string): string => {
-    const normalized = topicPath.toLocaleLowerCase();
-    if (normalized.includes("config") || normalized.includes("scenario")) return "配置/场景";
-    if (normalized.includes("command") || normalized.includes("control")) return "指令/控制";
-    if (normalized.includes("sensor")) return "传感";
-    if (normalized.includes("track")) return "航迹";
-    if (normalized.includes("state") || normalized.includes("status")) return "状态";
-    if (normalized.includes("event")) return "事件";
-    if (normalized.includes("assessment") || normalized.includes("result")) return "评估/结果";
-    return "其他";
-  };
-  const publishers = [...new Set(topology.flows.map((flow) => flow.publisherProjectName))].sort();
-  const subscribers = [...new Set(topology.flows.map((flow) => flow.subscriberProjectName))].sort();
-  const stages = [...new Set(topology.flows.map((flow) => stageForPath(flow.topicPath)))].sort();
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleFlows = topology.flows.filter((flow) => {
-    if (publisher !== "all" && flow.publisherProjectName !== publisher) return false;
-    if (subscriber !== "all" && flow.subscriberProjectName !== subscriber) return false;
-    if (stage !== "all" && stageForPath(flow.topicPath) !== stage) return false;
-    if (!normalizedQuery) return true;
-    return [flow.publisherProjectName, flow.subscriberProjectName, flow.contractName, flow.topicPath, flow.transport]
-      .some((value) => value.toLocaleLowerCase().includes(normalizedQuery));
-  });
-  const visibleProjectNames = new Set(visibleFlows.flatMap((flow) => [flow.publisherProjectName, flow.subscriberProjectName]));
-  const visibleParticipants = query || publisher !== "all" || subscriber !== "all" || stage !== "all"
-    ? topology.participants.filter((participant) => visibleProjectNames.has(participant.name))
-    : topology.participants;
-
-  return <section className="network-map-view project-topology-view" aria-label="协议网络地图">
-    <div className="network-hero">
-      <div>
-        <p className="eyebrow">PROJECT-DERIVED TOPOLOGY</p>
-        <h2>项目订阅发布拓扑</h2>
-        <p>这里不再维护节点、链路和协议绑定。每个项目自动成为运行节点，项目选择的发布/订阅 DataContract 自动形成网络流向。</p>
-      </div>
-      <div className="network-kpis">
-        <span><b>{topology.participants.length}</b><small>项目</small></span>
-        <span><b>{usedContracts.size}</b><small>使用中契约</small></span>
-        <span><b>{topology.flows.length}</b><small>自动流向</small></span>
-        <span><b>{formatBandwidth(totalBandwidth)}</b><small>估算总量</small></span>
-      </div>
-    </div>
-
-    <div className="project-topology-notice">
-      <div><b>只读派生视图</b><span>修改拓扑请回到项目配置，调整 DataContract 的 publish / receive 方向。</span></div>
-      <button onClick={onOpenProjects}>打开项目配置</button>
-    </div>
-
-    <div className="topology-filter-bar" role="search">
-      <input aria-label="搜索拓扑数据流" value={query} placeholder="搜索项目、契约或 Topic…" onChange={(event) => setQuery(event.target.value)} />
-      <select aria-label="发布项目筛选" value={publisher} onChange={(event) => setPublisher(event.target.value)}><option value="all">全部发布项目</option>{publishers.map((name) => <option key={name} value={name}>{name}</option>)}</select>
-      <select aria-label="订阅项目筛选" value={subscriber} onChange={(event) => setSubscriber(event.target.value)}><option value="all">全部订阅项目</option>{subscribers.map((name) => <option key={name} value={name}>{name}</option>)}</select>
-      <select aria-label="数据阶段筛选" value={stage} onChange={(event) => setStage(event.target.value)}><option value="all">全部数据阶段</option>{stages.map((name) => <option key={name} value={name}>{name}</option>)}</select>
-      <small>显示 {visibleFlows.length} / {topology.flows.length} 条流</small>
-    </div>
-
-    <div className="network-grid project-topology-grid">
-      <section className="project-topology-card project-flow-card">
-        <header><h3>自动生成的数据流</h3><small>发布项目 → DataContract → 订阅项目</small></header>
-        {topology.flows.length === 0 ? <div className="project-topology-empty"><b>尚未形成端到端流向</b><p>至少需要一个项目发布、另一个项目订阅同一个 DataContract。</p></div> : visibleFlows.length === 0 ? <div className="project-topology-empty"><b>当前筛选没有匹配数据流</b><p>清空搜索或放宽项目、阶段筛选。</p></div> : <div className="project-flow-list">
-          {visibleFlows.map((flow) => <article className={flow.requiresBridge ? "bridge" : ""} key={flow.id}>
-            <div className="project-flow-route"><b>{flow.publisherProjectName}</b><span>→</span><b>{flow.subscriberProjectName}</b></div>
-            <button className="link-button" onClick={() => onOpenProtocolType(flow.typeId)}>{flow.contractName} · {flow.topicPath}</button>
-            <div className="project-flow-meta"><span>{stageForPath(flow.topicPath)}</span><span>{flow.transport.toUpperCase()}</span><span>{flow.publicationPeriodMs} ms</span><span>{flow.payloadSize === undefined ? "大小未知" : formatBytes(flow.payloadSize)}</span><span>{formatBandwidth(flow.estimatedBandwidthBps)}</span></div>
-          </article>)}
-        </div>}
-      </section>
-
-      <section className="project-topology-card">
-        <header><h3>项目参与者</h3><small>一个生成 Profile 对应一个运行节点</small></header>
-        <div className="project-participant-list">
-          {visibleParticipants.length === 0 && <p className="scan-empty">没有匹配的项目参与者。</p>}
-          {visibleParticipants.map((participant) => <article key={participant.id}>
-            <div><b>{participant.name}</b><span>{participant.kind === "c-client" ? "C 客户端" : "JOSim Gateway"} · {participant.transport.toUpperCase()}</span></div>
-            <code>{participant.projectName}</code>
-            <dl><dt>发布</dt><dd>{participant.publishTopicIds.length || "—"}</dd><dt>订阅</dt><dd>{participant.subscribeTopicIds.length || "—"}</dd></dl>
-            {participant.publishEndpoint && <small>PUB {participant.publishEndpoint}</small>}
-            {participant.subscribeEndpoint && <small>SUB {participant.subscribeEndpoint}</small>}
-            <div className="project-contract-chips">
-              {participant.publishTopicIds.map((id) => <span className="publish" key={`pub:${id}`}>↑ {contractById.get(id)?.semanticName ?? id}</span>)}
-              {participant.subscribeTopicIds.map((id) => <span className="subscribe" key={`sub:${id}`}>↓ {contractById.get(id)?.semanticName ?? id}</span>)}
-            </div>
-          </article>)}
-        </div>
-      </section>
-    </div>
-
-    <section className="project-topology-card topology-diagnostics">
-      <header><div><h3>拓扑完整性告警</h3><small>孤立发布、孤立订阅和跨传输桥接均为非阻断提示</small></div>{topology.issues.length > 0 && <button className="inline-action" onClick={() => onExplain(`请解释当前项目拓扑的 ${topology.issues.length} 条完整性告警，按影响排序并给出人工处理建议。告警如下：${topology.issues.map((issue) => issue.message).join("；")}`)}>AI 解释告警</button>}</header>
-      {topology.issues.length === 0 ? <p className="status-ok">所有项目订阅都能找到发布来源，且传输类型一致。</p> : <ul>{topology.issues.map((issue) => <li className="warning" key={issue.id}><b>非阻断</b>{issue.message}</li>)}</ul>}
-    </section>
-  </section>;
-}
-
 type GatewayProfileFormState = {
   name: string;
   nodeId: string;
@@ -4815,58 +4650,6 @@ function formFromGatewayProfile(profile: WorkspaceGatewayProfileView): GatewayPr
     gatewayMode: profile.gatewayMode,
     subscriberName: profile.subscriberName,
     workerThreads: String(profile.workerThreads),
-    topicSelections: profile.topicSelections
-  };
-}
-
-type ClientLibraryProfileFormState = {
-  name: string;
-  nodeId: string;
-  projectName: string;
-  libraryName: string;
-  apiPrefix: string;
-  outputDirectory: string;
-  transport: "zmq";
-  publishEndpoint: string;
-  publishMode: "bind" | "connect";
-  subscribeEndpoint: string;
-  subscribeMode: "bind" | "connect";
-  ioThreads: string;
-  topicSelections: Array<{ topicId: string; direction: GatewayTopicDirection }>;
-};
-
-function emptyClientLibraryProfileForm(): ClientLibraryProfileFormState {
-  return {
-    name: "ZMQ C Client Library",
-    nodeId: "",
-    projectName: "protovault_client_project",
-    libraryName: "protovault_client",
-    apiPrefix: "pv",
-    outputDirectory: "generated/protovault/c-client",
-    transport: "zmq",
-    publishEndpoint: "tcp://*:5556",
-    publishMode: "bind",
-    subscribeEndpoint: "tcp://127.0.0.1:5556",
-    subscribeMode: "connect",
-    ioThreads: "1",
-    topicSelections: []
-  };
-}
-
-function formFromClientLibraryProfile(profile: WorkspaceClientLibraryProfileView): ClientLibraryProfileFormState {
-  return {
-    name: profile.name,
-    nodeId: profile.nodeId ?? "",
-    projectName: profile.projectName,
-    libraryName: profile.libraryName,
-    apiPrefix: profile.apiPrefix,
-    outputDirectory: profile.outputDirectory,
-    transport: profile.transport,
-    publishEndpoint: profile.publishEndpoint,
-    publishMode: profile.publishMode,
-    subscribeEndpoint: profile.subscribeEndpoint,
-    subscribeMode: profile.subscribeMode,
-    ioThreads: String(profile.ioThreads),
     topicSelections: profile.topicSelections
   };
 }
@@ -5440,229 +5223,6 @@ function JOSimCodegenInspector({ workspace, selectedProfileId }: { workspace: Wo
     </dl>
     {topics.some((topic) => !topic.eligible) && <section className="inspector-section"><h3>阻断问题</h3>{topics.filter((topic) => !topic.eligible).map((topic) => <p key={topic.id}><b>{topic.topicPath}</b><br />{topic.diagnostics[0]}</p>)}</section>}
   </>;
-}
-
-function ClientLibraryCodegenView({ workspace, selectedProfileId, loading, onWorkspaceChange, onSelectProfile, onDirtyChange, onNotice, onRequestConfirm, onExplain }: {
-  workspace: WorkspaceView;
-  selectedProfileId: string | null;
-  loading: boolean;
-  onWorkspaceChange(workspace: WorkspaceView): void;
-  onSelectProfile(profileId: string | null): void;
-  onDirtyChange(dirty: boolean): void;
-  onNotice(message: string): void;
-  onRequestConfirm(dialog: ConfirmDialogState): Promise<boolean>;
-  onExplain(question: string): void;
-}): React.JSX.Element {
-  const selectedProfile = workspace.network.clientLibraryProfiles.find((profile) => profile.id === selectedProfileId) ?? null;
-  const baseline = React.useMemo(() => selectedProfile ? formFromClientLibraryProfile(selectedProfile) : emptyClientLibraryProfileForm(), [selectedProfile, selectedProfileId]);
-  const [form, setForm] = React.useState<ClientLibraryProfileFormState>(baseline);
-  const [pending, setPending] = React.useState(false);
-  const [preview, setPreview] = React.useState<ClientLibraryGenerationPreview | null>(null);
-  const [validation, setValidation] = React.useState<ClientLibraryMockValidationReport | null>(null);
-  const [contractSearch, setContractSearch] = React.useState("");
-  const [contractDomain, setContractDomain] = React.useState("all");
-  const [selectedOnly, setSelectedOnly] = React.useState(Boolean(selectedProfile));
-  const [activeStep, setActiveStep] = React.useState<1 | 2 | 3>(1);
-
-  React.useEffect(() => {
-    setForm(baseline);
-    setPreview(null);
-    setValidation(null);
-    setSelectedOnly(Boolean(selectedProfile));
-    setActiveStep(1);
-  }, [baseline, selectedProfile, selectedProfileId]);
-  const dirty = JSON.stringify(form) !== JSON.stringify(baseline);
-  React.useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
-  React.useEffect(() => {
-    if (dirty) {
-      setPreview(null);
-      setValidation(null);
-    }
-  }, [dirty]);
-
-  const selectionByTopic = React.useMemo(() => new Map(form.topicSelections.map((selection) => [selection.topicId, selection])), [form.topicSelections]);
-  const approvedContracts = workspace.network.topics.filter((topic) => topic.status === "approved" && topic.eligible);
-  const contractDomains = React.useMemo(() => [...new Set(workspace.network.topics.map((topic) => topic.topicPath.split("/").slice(0, 2).join("/") || "其他"))].sort(), [workspace.network.topics]);
-  const visibleContracts = React.useMemo(() => {
-    const query = contractSearch.trim().toLocaleLowerCase();
-    return workspace.network.topics.filter((topic) => {
-      const selected = selectionByTopic.has(topic.id);
-      const domain = topic.topicPath.split("/").slice(0, 2).join("/") || "其他";
-      return (!selectedOnly || selected)
-        && (contractDomain === "all" || domain === contractDomain)
-        && (!query || `${topic.name} ${topic.semanticName} ${topic.topicPath} ${topic.protocolName ?? topic.typeId}`.toLocaleLowerCase().includes(query));
-    });
-  }, [contractDomain, contractSearch, selectedOnly, selectionByTopic, workspace.network.topics]);
-  const selectionSummary = React.useMemo(() => ({
-    receive: form.topicSelections.filter((item) => item.direction === "receive").length,
-    publish: form.topicSelections.filter((item) => item.direction === "publish").length,
-    both: form.topicSelections.filter((item) => item.direction === "both").length
-  }), [form.topicSelections]);
-
-  function updateSelection(topicId: string, selected: boolean): void {
-    setForm((current) => ({ ...current, topicSelections: selected ? [...current.topicSelections.filter((item) => item.topicId !== topicId), { topicId, direction: "receive" }] : current.topicSelections.filter((item) => item.topicId !== topicId) }));
-    setPreview(null);
-    setValidation(null);
-  }
-
-  function updateDirection(topicId: string, direction: GatewayTopicDirection): void {
-    setForm((current) => ({ ...current, topicSelections: current.topicSelections.map((selection) => selection.topicId === topicId ? { ...selection, direction } : selection) }));
-    setPreview(null);
-    setValidation(null);
-  }
-
-  function applyVisibleDirection(direction: GatewayTopicDirection): void {
-    const ids = new Set(visibleContracts.filter((topic) => topic.status === "approved" && topic.eligible).map((topic) => topic.id));
-    setForm((current) => ({
-      ...current,
-      topicSelections: [
-        ...current.topicSelections.filter((selection) => !ids.has(selection.topicId)),
-        ...[...ids].map((topicId) => ({ topicId, direction }))
-      ]
-    }));
-    setPreview(null);
-    setValidation(null);
-  }
-
-  async function saveProfile(): Promise<WorkspaceClientLibraryProfileView | null> {
-    if (pending || loading) return null;
-    const ioThreads = Number(form.ioThreads);
-    if (!Number.isInteger(ioThreads) || ioThreads <= 0 || ioThreads > 64) { onNotice("I/O 线程数必须是 1 到 64 的整数。"); return null; }
-    setPending(true);
-    try {
-      const payload = { workspaceRoot: workspace.rootPath, ...form, nodeId: form.nodeId || undefined, ioThreads };
-      const result = selectedProfile
-        ? await window.protoVault.updateClientLibraryProfile({ ...payload, profileId: selectedProfile.id })
-        : await window.protoVault.createClientLibraryProfile(payload);
-      onWorkspaceChange(result);
-      const next = selectedProfile
-        ? result.network.clientLibraryProfiles.find((profile) => profile.id === selectedProfile.id) ?? null
-        : result.network.clientLibraryProfiles.find((profile) => !workspace.network.clientLibraryProfiles.some((before) => before.id === profile.id)) ?? null;
-      if (next) onSelectProfile(next.id);
-      onDirtyChange(false);
-      onNotice(`已保存 C Client Library Profile：${form.name}`);
-      return next;
-    } catch (error) {
-      onNotice(error instanceof Error ? error.message : String(error));
-      return null;
-    } finally { setPending(false); }
-  }
-
-  const saveProfileEvent = useEventCallback(saveProfile);
-  React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void saveProfileEvent(); } };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [saveProfileEvent]);
-
-  async function previewProject(): Promise<void> {
-    const profile = await saveProfile();
-    if (!profile) return;
-    setPending(true);
-    try {
-      const result = await window.protoVault.previewClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
-      setPreview(result);
-      onNotice(result.ready ? "C 客户端库预检查通过。" : "预检查发现阻断问题。");
-    } catch (error) { onNotice(error instanceof Error ? error.message : String(error)); } finally { setPending(false); }
-  }
-
-  async function generateAndValidateProject(): Promise<void> {
-    const profile = await saveProfile();
-    if (!profile) return;
-    setPending(true);
-    try {
-      const result = await window.protoVault.generateClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
-      setPreview(result);
-      onNotice(`已生成 ${result.writtenFiles.length} 个文件，正在运行 Mock 回归…`);
-      const validationResult = await window.protoVault.validateClientLibraryProject({ workspaceRoot: workspace.rootPath, profileId: profile.id });
-      setValidation(validationResult);
-      onNotice(validationResult.passed
-        ? `交付验收通过：${result.writtenFiles.length} 个文件，Mock 回归通过。`
-        : "生成完成，但 Mock 回归未通过；请展开失败步骤处理后再交付。");
-    } catch (error) { onNotice(error instanceof Error ? error.message : String(error)); } finally { setPending(false); }
-  }
-
-  async function deleteProfile(): Promise<void> {
-    if (!selectedProfile || !await onRequestConfirm({ title: "删除 C Client Profile", message: `确认删除 ${selectedProfile.name}？`, detail: "只删除生成配置，不删除已经输出的库工程。", confirmLabel: "删除", danger: true })) return;
-    setPending(true);
-    try {
-      const result = await window.protoVault.deleteClientLibraryProfile({ workspaceRoot: workspace.rootPath, profileId: selectedProfile.id });
-      onWorkspaceChange(result);
-      onSelectProfile(result.network.clientLibraryProfiles[0]?.id ?? null);
-      onDirtyChange(false);
-      onNotice(`已删除 C Client Profile：${selectedProfile.name}`);
-    } finally { setPending(false); }
-  }
-
-  const busy = pending || loading;
-  return <section className="josim-codegen-view" aria-label="C 客户端库生成工作台">
-    <div className="codegen-hero">
-      <div><p className="eyebrow">TYPED C CLIENT CODEGEN</p><h2>{selectedProfile ? "编辑 C 客户端库" : "创建 C 客户端库"}</h2><p>从 approved DataContract 生成稳定 C ABI：业务层只写发布结构体、读最新缓存；后台线程负责定时发布、ZMQ 订阅、Wire 校验与缓存时效。</p></div>
-      <div className="network-kpis"><span><b>{form.topicSelections.length}</b><small>DataContracts</small></span><span><b>{form.transport.toUpperCase()}</b><small>传输适配器</small></span><span><b>{form.ioThreads}</b><small>I/O 线程</small></span></div>
-    </div>
-    <div className="codegen-mobile-stepper" aria-label="C 客户端配置步骤">
-      <button className={activeStep === 1 ? "active" : ""} onClick={() => setActiveStep(1)}>1 基础配置</button>
-      <button className={activeStep === 2 ? "active" : ""} onClick={() => setActiveStep(2)}>2 收发契约</button>
-      <button className={activeStep === 3 ? "active" : ""} onClick={() => setActiveStep(3)}>3 Mock 验收</button>
-    </div>
-    <div className="codegen-step-grid">
-      <section className={`codegen-card codegen-config-card codegen-step-1 ${activeStep !== 1 ? "compact-step-hidden" : ""}`}>
-        <header><span>1</span><div><h3>库身份与传输适配器</h3><small>公开 API 与 ZMQ 实现解耦，后续可增加 DDS、共享内存等适配器。</small></div></header>
-        <div className="codegen-form-grid">
-          <label>Profile 名称<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-          <label>CMake 工程<input value={form.projectName} onChange={(event) => setForm({ ...form, projectName: event.target.value })} /></label>
-          <label>输出目录<input value={form.outputDirectory} onChange={(event) => setForm({ ...form, outputDirectory: event.target.value })} /></label>
-          <label>底层传输<select value={form.transport} onChange={(event) => setForm({ ...form, transport: event.target.value as "zmq" })}><option value="zmq">ZeroMQ</option></select></label>
-        </div>
-        <details className="codegen-advanced">
-          <summary>高级设置 · API 名称、线程和 ZMQ 端点</summary>
-          <div className="codegen-form-grid">
-            <label>库名称<input value={form.libraryName} onChange={(event) => setForm({ ...form, libraryName: event.target.value })} /></label>
-            <label>C API 前缀<input value={form.apiPrefix} onChange={(event) => setForm({ ...form, apiPrefix: event.target.value })} /></label>
-            <label>I/O 线程<input value={form.ioThreads} onChange={(event) => setForm({ ...form, ioThreads: event.target.value })} inputMode="numeric" /></label>
-            <label>发布端点<input value={form.publishEndpoint} onChange={(event) => setForm({ ...form, publishEndpoint: event.target.value })} /></label>
-            <label>发布端模式<select value={form.publishMode} onChange={(event) => setForm({ ...form, publishMode: event.target.value as "bind" | "connect" })}><option value="bind">Bind</option><option value="connect">Connect</option></select></label>
-            <label>订阅端点<input value={form.subscribeEndpoint} onChange={(event) => setForm({ ...form, subscribeEndpoint: event.target.value })} /></label>
-            <label>订阅端模式<select value={form.subscribeMode} onChange={(event) => setForm({ ...form, subscribeMode: event.target.value as "bind" | "connect" })}><option value="connect">Connect</option><option value="bind">Bind</option></select></label>
-          </div>
-        </details>
-        <div className="network-form-actions"><button disabled={busy} onClick={() => void saveProfile()}>{selectedProfile ? "保存配置" : "创建配置"}</button>{selectedProfile && <button className="danger" disabled={busy} onClick={() => void deleteProfile()}>删除配置</button>}</div>
-      </section>
-
-      <section className={`codegen-card codegen-topic-card codegen-step-2 ${activeStep !== 2 ? "compact-step-hidden" : ""}`}>
-        <header><span>2</span><div><h3>选择 approved DataContract</h3><small>方向决定生成 set、get 或双向 API；周期和缓存 TTL 来自 DataContract。</small></div></header>
-        <div className="contract-selection-summary"><b>{form.topicSelections.length} 个已选</b><span>仅接收 {selectionSummary.receive}</span><span>仅发布 {selectionSummary.publish}</span><span>双向 {selectionSummary.both}</span></div>
-        <div className="contract-selection-toolbar">
-          <input aria-label="筛选 DataContract" value={contractSearch} placeholder="搜索名称、Topic、Struct…" onChange={(event) => setContractSearch(event.target.value)} />
-          <select aria-label="DataContract 领域" value={contractDomain} onChange={(event) => setContractDomain(event.target.value)}><option value="all">全部领域</option>{contractDomains.map((domain) => <option key={domain} value={domain}>{domain}</option>)}</select>
-          <label><input type="checkbox" checked={selectedOnly} onChange={(event) => setSelectedOnly(event.target.checked)} />只看已选</label>
-        </div>
-        {workspace.network.topics.length === 0 ? <p className="include-path-empty">尚未定义 DataContract。</p> : visibleContracts.length === 0 ? <p className="include-path-empty">当前筛选条件没有匹配契约。</p> : <div className="codegen-topic-table"><table><thead><tr><th>选择</th><th>DataContract / Struct</th><th>方向</th><th>周期 / TTL</th><th>状态</th></tr></thead><tbody>{visibleContracts.map((topic) => {
-          const selection = selectionByTopic.get(topic.id);
-          const ready = topic.status === "approved" && topic.eligible;
-          return <tr key={topic.id} className={!ready ? "invalid" : ""}><td><input type="checkbox" checked={Boolean(selection)} disabled={!ready} onChange={(event) => updateSelection(topic.id, event.target.checked)} /></td><td><b>{topic.semanticName} v{topic.contractVersion}</b><small>{topic.protocolName ?? topic.typeId} · {topic.topicPath}</small></td><td>{selection ? <select value={selection.direction} onChange={(event) => updateDirection(topic.id, event.target.value as GatewayTopicDirection)}><option value="receive">接收缓存</option><option value="publish">定时发布</option><option value="both">双向</option></select> : "—"}</td><td>{topic.publicationPeriodMs} / {topic.cacheTtlMs} ms</td><td><span className={ready ? "status-ok" : "status-error"}>{topic.status}</span></td></tr>;
-        })}</tbody></table></div>}
-        <div className="network-form-actions"><button disabled={busy} onClick={() => applyVisibleDirection("receive")}>筛选结果设为接收</button><button disabled={busy} onClick={() => applyVisibleDirection("publish")}>设为发布</button><button disabled={busy} onClick={() => applyVisibleDirection("both")}>设为双向</button><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: approvedContracts.map((topic) => ({ topicId: topic.id, direction: "receive" })) })}>全部 approved 设为接收</button><button disabled={busy} onClick={() => setForm({ ...form, topicSelections: [] })}>清空</button></div>
-      </section>
-
-      <section className={`codegen-card codegen-preview-card codegen-step-3 ${activeStep !== 3 ? "compact-step-hidden" : ""}`}>
-        <header><span>3</span><div><h3>预检查、生成与 Mock 验收</h3><small>交付完成标准：生成 C90 库后，使用 Mock 传输完成配置、编译和缓存回归。</small></div></header>
-        <div className="network-form-actions"><button disabled={busy} onClick={() => void previewProject()}>预检查</button><button className="primary-action" disabled={busy || form.topicSelections.length === 0} onClick={() => void generateAndValidateProject()}>{busy ? "正在处理…" : "生成并运行 Mock 回归"}</button>{preview?.outputPath && <button onClick={() => void window.protoVault.openFileLocation({ workspaceRoot: workspace.rootPath, filePath: preview.outputPath })}>打开目录</button>}</div>
-        {!preview ? <p className="include-path-empty">保存 Profile 后执行预检查。</p> : <><div className={preview.ready ? "codegen-ready" : "codegen-blocked"}><b>{preview.ready ? "可以生成" : "存在阻断问题"}</b><span>接收 {preview.receiveTopicCount} · 发布 {preview.publishTopicCount}</span><code>{preview.outputPath}</code></div>{preview.diagnostics.length > 0 && <ul className="codegen-diagnostics">{preview.diagnostics.map((diagnostic, index) => <li key={`${diagnostic.message}:${index}`} className={diagnostic.severity}>{diagnostic.message}</li>)}</ul>}<div className="codegen-file-list">{preview.files.map((file) => <div key={file.relativePath}><span className={file.ownership}>{file.ownership === "user" ? "USER" : "GEN"}</span><code>{file.relativePath}</code><small>{file.content.length} chars</small></div>)}</div></>}
-        {validation && <section className={validation.passed ? "mock-validation passed" : "mock-validation failed"} aria-label="Mock 回归结果">
-          <header><div><b>{validation.passed ? "交付验收通过" : "交付验收未通过"}</b><span>{validation.summary}</span></div><code>{validation.buildPath}</code><button className="inline-action" onClick={() => onExplain(`请解释这次 C 客户端 Mock 回归结果，指出失败原因或通过后仍需人工复核的交付项。结果：${validation.summary}。步骤：${validation.steps.map((step) => `${step.label}=${step.status}`).join("，")}`)}>AI 解释结果</button></header>
-          <div className="mock-validation-steps">{validation.steps.map((step) => <details key={step.id} open={step.status === "failed"}><summary><span className={step.status}>{step.status === "passed" ? "通过" : step.status === "failed" ? "失败" : "跳过"}</span><b>{step.label}</b><small>{step.durationMs} ms</small></summary><code>{step.command}</code><pre>{step.output}</pre></details>)}</div>
-        </section>}
-      </section>
-    </div>
-  </section>;
-}
-
-function ClientLibraryInspector({ workspace, selectedProfileId }: { workspace: WorkspaceView; selectedProfileId: string | null }): React.JSX.Element {
-  const profile = workspace.network.clientLibraryProfiles.find((item) => item.id === selectedProfileId);
-  const selected = new Set(profile?.topicSelections.map((item) => item.topicId) ?? []);
-  const topics = workspace.network.topics.filter((topic) => selected.has(topic.id));
-  return <dl><dt>Profile</dt><dd>{profile?.name ?? "新建配置"}</dd><dt>目标节点</dt><dd>{profile?.nodeName ?? "手动集合"}</dd><dt>传输</dt><dd>{profile?.transport.toUpperCase() ?? "ZMQ"}</dd><dt>DataContracts</dt><dd>{topics.length}</dd><dt>发布端</dt><dd className="break">{profile?.publishEndpoint ?? "尚未配置"}</dd><dt>订阅端</dt><dd className="break">{profile?.subscribeEndpoint ?? "尚未配置"}</dd><dt>输出</dt><dd className="break">{profile?.outputDirectory ?? "尚未保存"}</dd></dl>;
 }
 
 function networkNodeBottleneckHints(node: WorkspaceNetworkNodeView): string[] {

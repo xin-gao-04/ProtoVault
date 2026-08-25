@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { access } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type {
   ClientLibraryMockValidationReport,
@@ -12,6 +12,14 @@ import type {
 
 const execFileAsync = promisify(execFile);
 const MAX_OUTPUT = 16 * 1024 * 1024;
+const DEFAULT_STEP_TIMEOUT_MS = 5 * 60 * 1000;
+
+function validationStepTimeoutMs(): number {
+  const configured = Number(process.env.PROTOVAULT_MOCK_VALIDATION_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured >= 1_000 && configured <= 30 * 60 * 1000
+    ? Math.trunc(configured)
+    : DEFAULT_STEP_TIMEOUT_MS;
+}
 
 function compactOutput(stdout: string, stderr: string): string {
   const value = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
@@ -32,11 +40,14 @@ async function runStep(
   env: NodeJS.ProcessEnv
 ): Promise<ClientLibraryMockValidationStep> {
   const started = Date.now();
+  const timeout = validationStepTimeoutMs();
   try {
     const { stdout, stderr } = await execFileAsync(command, args, {
       cwd,
       env,
       maxBuffer: MAX_OUTPUT,
+      timeout,
+      killSignal: "SIGTERM",
       windowsHide: true
     });
     return {
@@ -48,14 +59,15 @@ async function runStep(
       output: compactOutput(stdout, stderr)
     };
   } catch (error) {
-    const detail = error as Error & { stdout?: string; stderr?: string };
+    const detail = error as Error & { stdout?: string; stderr?: string; killed?: boolean };
+    const timeoutMessage = detail.killed ? `命令执行超过 ${timeout} ms，已终止。\n` : "";
     return {
       id,
       label,
       status: "failed",
       durationMs: Date.now() - started,
       command: commandText(command, args),
-      output: compactOutput(detail.stdout ?? "", detail.stderr ?? detail.message)
+      output: compactOutput(detail.stdout ?? "", `${timeoutMessage}${detail.stderr ?? detail.message}`)
     };
   }
 }
@@ -83,13 +95,25 @@ function skippedStep(id: ClientLibraryMockValidationStep["id"], label: string, r
   return { id, label, status: "skipped", durationMs: 0, command: "—", output: reason };
 }
 
+export function resolveClientLibraryValidationPaths(workspaceRoot: string, outputDirectory: string): {
+  outputPath: string;
+  buildPath: string;
+} {
+  const root = resolve(workspaceRoot);
+  const outputPath = resolve(root, outputDirectory);
+  const relativeOutput = relative(root, outputPath);
+  if (!relativeOutput || relativeOutput === "." || relativeOutput === ".." || relativeOutput.startsWith(`..${sep}`) || isAbsolute(relativeOutput)) {
+    throw new Error("C 客户端库验收目录必须位于工作区内，且不能是工作区根目录。");
+  }
+  return { outputPath, buildPath: join(outputPath, "build-protovault-mock") };
+}
+
 export async function validateGeneratedClientLibraryWithMock(
   workspace: WorkspaceView,
   profile: WorkspaceClientLibraryProfileView
 ): Promise<ClientLibraryMockValidationReport> {
   const startedAt = new Date().toISOString();
-  const outputPath = resolve(workspace.rootPath, profile.outputDirectory);
-  const buildPath = join(outputPath, "build-protovault-mock");
+  const { outputPath, buildPath } = resolveClientLibraryValidationPaths(workspace.rootPath, profile.outputDirectory);
   await access(join(outputPath, "CMakeLists.txt"));
 
   const toolchain = windowsToolchainEnvironment();

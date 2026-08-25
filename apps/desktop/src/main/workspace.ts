@@ -696,7 +696,6 @@ function ensureEnumBodyTrailingComma(body: string): string {
 
 const BRIEF_COMMENT_TAG = "@brief";
 const LEGACY_NOTE_COMMENT_TAG = "@protovault-note:";
-const CONTROLLED_LINE_COMMENT_PATTERN = new RegExp(`^\\s*///\\s*(?:${escapeRegExp(BRIEF_COMMENT_TAG)}\\b|${escapeRegExp(LEGACY_NOTE_COMMENT_TAG)})(?:\\s?(.*))?$`);
 
 interface SourceCommentBlock {
   start: number;
@@ -1054,7 +1053,7 @@ function cleanRequiredText(value: string, label: string): string {
   return text;
 }
 
-function normalizePositiveNumber(value: unknown, fallback: number, label: string): number {
+function normalizePositiveNumber(value: unknown, label: string): number {
   const numberValue = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numberValue) || numberValue <= 0) throw new Error(`${label} 必须大于 0。`);
   return numberValue;
@@ -1067,7 +1066,7 @@ function normalizeNonNegativeNumber(value: unknown, label: string): number | und
   return numberValue;
 }
 
-function normalizePositiveInteger(value: unknown, fallback: number, label: string): number {
+function normalizePositiveInteger(value: unknown, label: string): number {
   const numberValue = typeof value === "number" ? value : Number(value);
   if (!Number.isInteger(numberValue) || numberValue <= 0) throw new Error(`${label} 必须是大于 0 的整数。`);
   return numberValue;
@@ -1214,12 +1213,12 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           unitSystem: cleanOptionalText(candidate.unitSystem),
           coordinateFrame: cleanOptionalText(candidate.coordinateFrame),
           timeSemantics: cleanOptionalText(candidate.timeSemantics),
-          publicationPeriodMs: normalizePositiveInteger(candidate.publicationPeriodMs ?? 1000, 1000, "定时发布周期"),
+          publicationPeriodMs: normalizePositiveInteger(candidate.publicationPeriodMs ?? 1000, "定时发布周期"),
           cacheTtlMs: normalizeNonNegativeInteger(candidate.cacheTtlMs ?? 0, 0, "缓存有效期"),
           supersedesContractId: cleanOptionalText(candidate.supersedesContractId),
           matchMode: parseTopicMatchMode(candidate.matchMode),
           wireFormat: parseTopicWireFormat(candidate.wireFormat),
-          queueDepth: normalizePositiveInteger(candidate.queueDepth ?? 1024, 1024, "Topic 队列深度"),
+          queueDepth: normalizePositiveInteger(candidate.queueDepth ?? 1024, "Topic 队列深度"),
           overflowPolicy: parseTopicOverflowPolicy(candidate.overflowPolicy),
           eligible: false,
           diagnostics: [],
@@ -1245,8 +1244,8 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           topicId: topicIds.has(cleanOptionalText(candidate.topicId) ?? "") ? cleanOptionalText(candidate.topicId) : undefined,
           dataName: cleanOptionalText(candidate.dataName),
           frequencyHz: normalizeNonNegativeNumber(candidate.frequencyHz, "发送频率") ?? 0,
-          batchSize: normalizePositiveInteger(candidate.batchSize ?? 1, 1, "批量大小"),
-          peakMultiplier: normalizePositiveNumber(candidate.peakMultiplier ?? 1, 1, "峰值倍数"),
+          batchSize: normalizePositiveInteger(candidate.batchSize ?? 1, "批量大小"),
+          peakMultiplier: normalizePositiveNumber(candidate.peakMultiplier ?? 1, "峰值倍数"),
           criticality: parseProtocolBindingCriticality(candidate.criticality),
           notes: cleanOptionalText(candidate.notes),
           estimatedBandwidthBps: 0
@@ -1287,7 +1286,7 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           integrationMode: parseJosimIntegrationMode(candidate.integrationMode),
           gatewayMode: parseGatewayMode(candidate.gatewayMode),
           subscriberName,
-          workerThreads: normalizePositiveInteger(candidate.workerThreads ?? 1, 1, "Gateway 工作线程数"),
+          workerThreads: normalizePositiveInteger(candidate.workerThreads ?? 1, "Gateway 工作线程数"),
           topicSelections,
           updatedAt: cleanOptionalText(candidate.updatedAt)
         }];
@@ -1329,7 +1328,7 @@ function normalizeNetworkMap(value: unknown): WorkspaceNetworkMapView {
           publishMode: parseTransportEndpointMode(candidate.publishMode, "bind"),
           subscribeEndpoint,
           subscribeMode: parseTransportEndpointMode(candidate.subscribeMode, "connect"),
-          ioThreads: normalizePositiveInteger(candidate.ioThreads ?? 1, 1, "传输 I/O 线程数"),
+          ioThreads: normalizePositiveInteger(candidate.ioThreads ?? 1, "传输 I/O 线程数"),
           topicSelections,
           updatedAt: cleanOptionalText(candidate.updatedAt)
         }];
@@ -5032,8 +5031,8 @@ function protocolBindingFromInput(input: CreateProtocolBindingInput | UpdateProt
     topicId,
     dataName: cleanOptionalText(input.dataName),
     frequencyHz: normalizeNonNegativeNumber(input.frequencyHz ?? 0, "发送频率") ?? 0,
-    batchSize: normalizePositiveInteger(input.batchSize ?? 1, 1, "批量大小"),
-    peakMultiplier: normalizePositiveNumber(input.peakMultiplier ?? 1, 1, "峰值倍数"),
+    batchSize: normalizePositiveInteger(input.batchSize ?? 1, "批量大小"),
+    peakMultiplier: normalizePositiveNumber(input.peakMultiplier ?? 1, "峰值倍数"),
     criticality,
     notes: cleanOptionalText(input.notes),
     estimatedBandwidthBps: 0
@@ -5072,10 +5071,10 @@ function topicFromInput(input: CreateTopicInput | UpdateTopicInput, id: string, 
   if (!TOPIC_MATCH_MODES.has(matchMode)) throw new Error("未知的 Topic 匹配方式。");
   if (!TOPIC_WIRE_FORMATS.has(wireFormat)) throw new Error("未知的 Topic Wire Format。");
   if (!TOPIC_OVERFLOW_POLICIES.has(overflowPolicy)) throw new Error("未知的 Topic 队列溢出策略。");
-  const queueDepth = normalizePositiveInteger(input.queueDepth ?? 1, 1, "Topic 队列深度");
+  const queueDepth = normalizePositiveInteger(input.queueDepth ?? 1, "Topic 队列深度");
   if (queueDepth > 1_000_000) throw new Error("Topic 队列深度不能超过 1000000。");
   const diagnostics = protocolGenerationDiagnostics(type);
-  const publicationPeriodMs = normalizePositiveInteger(input.publicationPeriodMs ?? 1000, 1000, "定时发布周期");
+  const publicationPeriodMs = normalizePositiveInteger(input.publicationPeriodMs ?? 1000, "定时发布周期");
   const cacheTtlMs = normalizeNonNegativeInteger(input.cacheTtlMs ?? 0, 0, "缓存有效期");
   const owner = cleanOptionalText(input.owner);
   if ((status === "review" || status === "approved") && !owner) throw new Error("进入 review/approved 前必须填写 DataContract Owner。");
@@ -5152,7 +5151,7 @@ function gatewayProfileFromInput(
     seen.add(selection.topicId);
     return { topicId: selection.topicId, direction: selection.direction };
   });
-  const workerThreads = normalizePositiveInteger(input.workerThreads ?? 1, 1, "Gateway 工作线程数");
+  const workerThreads = normalizePositiveInteger(input.workerThreads ?? 1, "Gateway 工作线程数");
   if (workerThreads > 64) throw new Error("Gateway 工作线程数不能超过 64。");
   return {
     id,
@@ -5200,7 +5199,7 @@ function clientLibraryProfileFromInput(
     seen.add(selection.topicId);
     return { topicId: selection.topicId, direction: selection.direction };
   });
-  const ioThreads = normalizePositiveInteger(input.ioThreads ?? 1, 1, "传输 I/O 线程数");
+  const ioThreads = normalizePositiveInteger(input.ioThreads ?? 1, "传输 I/O 线程数");
   if (ioThreads > 64) throw new Error("传输 I/O 线程数不能超过 64。");
   return {
     id,

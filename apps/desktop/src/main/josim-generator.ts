@@ -679,7 +679,7 @@ endif()
 `;
 }
 
-function renderProcessorSmoke(profile: WorkspaceGatewayProfileView, topics: ReturnType<typeof selectedTopics>): string {
+function renderProcessorSmoke(topics: ReturnType<typeof selectedTopics>): string {
   const receive = topics.find(({ selection }) => selection.direction === "receive" || selection.direction === "both");
   if (!receive) return `#include "protovault/processor_api.h"\nint main() { return 0; }\n`;
   return `#include "protovault/processor_api.h"
@@ -783,7 +783,7 @@ export function createJosimGatewayGenerationPreview(workspace: WorkspaceView, pr
     { relativePath: "processor/generated/processor_exports.cpp", ownership: "generated", content: renderProcessorExports(profile, topics) },
     { relativePath: "processor/user/topic_handlers.hpp", ownership: "user", content: renderHandlerHeader(profile, topics) },
     { relativePath: "processor/user/topic_handlers.cpp", ownership: "user", content: renderHandlerSource(profile, topics) },
-    { relativePath: "tests/processor_smoke.cpp", ownership: "generated", content: renderProcessorSmoke(profile, topics) }
+    { relativePath: "tests/processor_smoke.cpp", ownership: "generated", content: renderProcessorSmoke(topics) }
   ];
   return {
     profileId: profile.id,
